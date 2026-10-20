@@ -16,6 +16,8 @@ A developer of a library built on Quax (e.g. if you wanted to write your own lib
 
 ::: quax.lift
 
+::: quax.dispatchable
+
 ::: quax.Value
     options:
         members:
