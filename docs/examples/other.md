@@ -8,6 +8,7 @@ These are deliberately not documented further here, as we have no intention of t
 
 However if you want to write your own Quax library then they exist so that you can take a look at their source code -- as a useful demonstration, or as a starting point.
 
+- `quax.examples.doublefloat`: compensated float-float ("double-float32") arrays, for about 14 digits on float32-only hardware. See [Compensated float-float arithmetic](../float-float.md).
 - `quax.examples.named`: arrays with named axes.
 - `quax.examples.prng`: PRNGs as array-ish values. (Rather than the special-cased `jax.random.key` you normally use.)
 - `quax.examples.sparse`: sparse arrays as array-ish values. (Rather than the `jax.experimental.sparse` implementation.)

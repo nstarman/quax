@@ -35,6 +35,7 @@ nav = [
     "control-flow.md",
     "hijax.md",
     "why-not-built-on-hijax.md",
+    "float-float.md",
     "sharp-bits.md",
   ] },
   { "Reference" = [
