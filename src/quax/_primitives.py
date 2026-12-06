@@ -279,6 +279,21 @@ def cond_quax(
 _scan_quax_cache: dict[tuple, tuple] = {}
 
 
+def _scan_slice(x: Any, length: int) -> Any:
+    """An abstract stand-in for one step of the scanned-over input `x`.
+
+    A plain array becomes a `ShapeDtypeStruct` of its shape without the leading
+    axis. A hijax value cannot: that would drop its type, so the body would be
+    traced on the low-level array and miss the rules registered for the type.
+    Instead ask the type itself for its per-step type (the same `dec_rank` that
+    `lax.scan` uses) and stand in a zero of it.
+    """
+    aval = core.typeof(x)
+    if getattr(aval, "is_high", False):
+        return core.mapped_leading_aval(length, aval).vspace_zero()
+    return jax.ShapeDtypeStruct(x.shape[1:], x.dtype)
+
+
 @register(jax.lax.scan_p)
 def scan_quax(*args: ArrayValue | ArrayLike, jaxpr, **kwargs: Any) -> Any:
     """Quax handler for ``lax.scan_p``.
@@ -310,7 +325,7 @@ def scan_quax(*args: ArrayValue | ArrayLike, jaxpr, **kwargs: Any) -> Any:
         # shape without the leading scan axis). Using an abstract slice rather
         # than a concrete `x[0]` keeps this valid when the scan length is 0,
         # which `x[0]` would index out of bounds.
-        xs_slices = [jax.ShapeDtypeStruct(x.shape[1:], x.dtype) for x in xs_flat]
+        xs_slices = [_scan_slice(x, kwargs["length"]) for x in xs_flat]
         trace_in = (*consts_flat, *carry_flat, *xs_slices)
         fn = core.jaxpr_as_fun(jaxpr)
 

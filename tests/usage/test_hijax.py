@@ -179,6 +179,29 @@ def test_scan_carries_a_unitful(no_tracer_leak_check, length):
     assert jnp.allclose(carry.array, jnp.array([4.0, 8.0, 12.0]))
 
 
+def test_scan_over_a_unitful_inside_quaxify(no_tracer_leak_check):
+    """Scanning *over* a hijax value: each step must still see the hijax type.
+
+    Inside `quaxify`, `scan` re-traces its body per step slice. Slicing a hijax
+    input as a plain `ShapeDtypeStruct` would drop the units, and the body's
+    hijax primitives would then have no rule to run.
+    """
+    xs = Unitful(jnp.arange(6.0).reshape(3, 2), meters)
+    zero = Unitful(jnp.zeros(2), meters)
+
+    def cumsum(init, xs):
+        def body(c, x):
+            c = c + x
+            return c, c
+
+        return jax.lax.scan(body, init, xs)[1]
+
+    out = quax.quaxify(cumsum)(zero, xs)
+
+    assert out.units == METERS
+    assert jnp.allclose(out.array, jnp.cumsum(jnp.arange(6.0).reshape(3, 2), axis=0))
+
+
 def test_adding_mismatched_units_is_a_trace_time_error(length):
     seconds_value = Unitful(jnp.array([1.0, 2.0, 3.0]), seconds)
 
