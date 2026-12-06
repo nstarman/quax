@@ -28,6 +28,7 @@ nav = [
     "how-to/quaxify-part-of-a-function.md",
     "how-to/recover-a-nan-gradient.md",
     "how-to/transform-metadata-under-autodiff.md",
+    "how-to/use-a-custom-kernel.md",
   ] },
   { "Explanation" = [
     "how-quaxify-works.md",
