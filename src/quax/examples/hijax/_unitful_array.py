@@ -178,6 +178,23 @@ class UnitfulArrayTy(HiType):
     dtype: Any
     units: Units
 
+    # -- attributes JAX reads off an aval
+    # `lax.scan` reads `.mat` (0.10.2, 0.11.0) or `.vma` (0.9.x) off a carry's
+    # type when it checks the carry under `jit` or `grad`; 0.11.1 stopped
+    # needing them. A plain `ShapedArray` of the same shape and dtype is the
+    # right answer for all of them: units do not interact with either.
+    @property
+    def ndim(self) -> int:
+        return len(self.shape)
+
+    @property
+    def mat(self) -> Any:
+        return ShapedArray(self.shape, self.dtype).mat
+
+    @property
+    def vma(self) -> Any:
+        return ShapedArray(self.shape, self.dtype).vma
+
     # -- lowering: the arrays this type is made of, and how values convert
     def lo_ty(self) -> list[Any]:  # list[ShapedArray]
         return [ShapedArray(self.shape, self.dtype)]
@@ -322,7 +339,31 @@ def _batched(size: int, args: Sequence[Any], dims: Sequence[Any]) -> tuple[Any, 
         elif isinstance(dim, int):
             arg = jnp.moveaxis(arg, dim, 0)
         aligned.append(arg)
-    return tuple(aligned), UnitfulArraySpec()
+    return _align_ranks(size, aligned), UnitfulArraySpec()
+
+
+def _align_ranks(size: int, args: Sequence[Any]) -> tuple[Any, ...]:
+    """Broadcast per-example scalars up to the per-example shape of their peers.
+
+    A scalar operand broadcasts against an array one (see `_result_type`), but
+    once batched a per-example scalar is `(size,)` and its peer is `(size, *s)`,
+    which no longer counts as a scalar broadcast. Give the scalar the full
+    batched shape so the batched primitive sees two operands of one shape.
+    """
+    avals = [jax.typeof(a) for a in args]
+    target = max((a.shape for a in avals), key=len)
+    out = []
+    for arg, aval in zip(args, avals, strict=True):
+        if len(aval.shape) < len(target):
+            if isinstance(aval, UnitfulArrayTy):
+                arg = broadcast_in_dim(arg, target, (0,))
+            else:
+                arg = jnp.broadcast_to(
+                    arg.reshape(aval.shape + (1,) * (len(target) - len(aval.shape))),
+                    target,
+                )
+        out.append(arg)
+    return tuple(out)
 
 
 class Wrap(HiPrim):
@@ -492,7 +533,13 @@ class IntPow(HiPrim):
         `u^-1`. One expression, both units correct, because the chain rule and
         the units algebra are the same multiplication.
         """
-        scale = wrap(jnp.asarray(self.y, jax.typeof(other).dtype), ())
+        other_aval = jax.typeof(other)
+        if self.y == 0:
+            # `0 * q**-1` is NaN where `q` is zero, but the derivative of a
+            # constant is zero everywhere. Build the zero with the right type.
+            units = mul_units(inv_units(units_of(jax.typeof(q))), units_of(other_aval))
+            return wrap(jnp.zeros(other_aval.shape, other_aval.dtype), units)
+        scale = wrap(jnp.asarray(self.y, other_aval.dtype), ())
         return mul(scale, mul(int_pow(q, self.y - 1), other))
 
     def batch(self, axis_data: Any, args: Any, dims: Any) -> Any:

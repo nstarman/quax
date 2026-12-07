@@ -35,6 +35,7 @@ import inspect
 from collections.abc import Callable, Mapping
 from typing import Any, Final
 
+import equinox as eqx
 import jax
 import jax._src.core as jax_core
 import jax.extend.core as jexc
@@ -189,6 +190,17 @@ class HiValue(ArrayValue):
 # ---------------------------------------------------------------------------
 
 
+def _rewrap(cls: type[HiValue], args: tuple[Any, ...], leaf: Any, /) -> HiValue:
+    """Wrap `leaf` in `cls`, keeping the other fields of the operand it came from.
+
+    Calling `cls(leaf)` would run the subclass's own `__init__`, which is free to
+    take other arguments, and would reset any other field to its default.
+    Replacing the leaf in the first `cls` operand avoids both.
+    """
+    template = next(a for a in args if isinstance(a, cls))
+    return eqx.tree_at(lambda v: v.leaf, template, leaf)
+
+
 def _arity(fn: Callable[..., Any], /) -> int:
     """How many positional arguments `fn` takes."""
     return sum(
@@ -270,6 +282,13 @@ def register_rules(
             )
             raise NotImplementedError(msg)
         arity = _arity(fn)
+        if arity == 0:
+            msg = (
+                f"cannot infer the number of operands of the rule for {primitive}: "
+                f"{fn!r} takes no positional parameters. Wrap it in a lambda that "
+                "names them, e.g. `lambda x, y, **kw: fn(x, y)`."
+            )
+            raise ValueError(msg)
         # Every combination with at least one `cls` operand; a rule with none
         # would claim primitives that have nothing to do with this type.
         for mask in range(1, 2**arity):
@@ -295,7 +314,9 @@ def _register_one(
         # A rule may legitimately return something that is not a hi value --
         # a comparison returns plain booleans -- so only re-wrap when the hijax
         # layer handed a hi value back.
-        return cls(out) if hi_aval(out) is not None else out
+        if hi_aval(out) is None:
+            return out
+        return _rewrap(cls, args, out)
 
     # Named after the primitive and the types it dispatches on, because plum's
     # ambiguity errors, tracebacks and profiles all show this name.

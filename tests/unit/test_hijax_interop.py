@@ -19,7 +19,8 @@ import quax
 
 
 pytest.importorskip(
-    "quax.examples.hijax", reason="jax.experimental.hijax is unavailable"
+    "quax.examples.hijax", reason="jax.experimental.hijax is unavailable",
+    exc_type=ImportError,
 )
 
 from quax.examples.hijax import UnitfulArray, unwrap, wrap  # noqa: E402
@@ -81,6 +82,14 @@ def test_a_plain_object_leaf_still_passes_through():
     out = quax.quaxify(lambda _, obj: obj)(_quax_value(), sentinel)
 
     assert out is sentinel
+
+
+@pytest.mark.parametrize("leaf", ["label", jnp.float32, int])
+def test_str_and_scalar_type_leaves_pass_through(leaf):
+    """`str` and scalar-type classes have abstractifiers that raise; they are not hi."""
+    out = quax.quaxify(lambda _, obj: obj)(_quax_value(), leaf)
+
+    assert out is leaf
 
 
 def test_hi_primitive_under_a_quax_trace_dispatches_on_quax_rules():

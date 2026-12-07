@@ -19,7 +19,9 @@ from quax._compat import JAX_VERSION
 
 
 hijax = pytest.importorskip(
-    "quax.examples.hijax", reason="jax.experimental.hijax is unavailable"
+    "quax.examples.hijax",
+    reason="jax.experimental.hijax is unavailable",
+    exc_type=ImportError,
 )
 
 from quax.examples.hijax import MAPPED, Unitful, UnitfulArray  # noqa: E402
@@ -200,6 +202,68 @@ def test_scan_over_a_unitful_inside_quaxify(no_tracer_leak_check):
 
     assert out.units == METERS
     assert jnp.allclose(out.array, jnp.cumsum(jnp.arange(6.0).reshape(3, 2), axis=0))
+
+
+def test_scan_under_jit_and_grad(no_tracer_leak_check, length):
+    """`jit` and `grad` ask the carry's type for `mat`/`vma`; JAX < 0.11.1 needs them."""
+
+    def f(v):
+        def body(carry, _):
+            return quax.quaxify(lambda a: a + a)(carry), None
+
+        return jax.lax.scan(body, v, None, length=3)[0]
+
+    out = jax.jit(f)(length)
+    assert out.units == METERS
+    assert jnp.allclose(out.array, 8 * length.array)
+
+    grad = jax.grad(lambda v: f(v).array.sum())(length)
+    assert grad.units == PER_METER
+    assert jnp.allclose(grad.array, 8.0)
+
+
+@pytest.mark.parametrize(
+    "fn",
+    [
+        lambda a: a * 2.0,
+        lambda a: 2.0 * a,
+        lambda a: 0.5 * a**2,
+        lambda a: a + a,
+    ],
+    ids=["mul-scalar", "scalar-mul", "kinetic", "add-self"],
+)
+def test_vmap_of_array_valued_examples_combined_with_scalars(fn):
+    """A batched per-example scalar or unbatched scalar meets a per-example array."""
+    x = Unitful(jnp.arange(6.0).reshape(3, 2), meters)
+
+    out = jax.vmap(quax.quaxify(fn), in_axes=MAPPED, out_axes=MAPPED, axis_size=3)(x)
+
+    expected = jax.vmap(fn)(x.array)
+    assert out.array.shape == (3, 2)
+    assert jnp.allclose(out.array, expected)
+
+
+def test_vmap_of_a_batched_scalar_times_an_unbatched_vector():
+    scalars = Unitful(jnp.array([1.0, 2.0, 3.0]), meters)
+    vec = jnp.array([10.0, 20.0])
+
+    out = jax.vmap(
+        quax.quaxify(lambda s, v: s * v),
+        in_axes=(MAPPED, None),
+        out_axes=MAPPED,
+        axis_size=3,
+    )(scalars, vec)
+
+    assert jnp.allclose(out.array, scalars.array[:, None] * vec)
+
+
+def test_the_gradient_of_a_zeroth_power_is_zero_at_zero():
+    """`x**0` is constant: its derivative is 0, not `0 * inf`."""
+    zero = Unitful(jnp.zeros(3), meters)
+
+    grad = jax.grad(lambda v: quax.quaxify(lambda a: jnp.sum(a**0))(v).array)(zero)
+
+    assert jnp.array_equal(grad.array, jnp.zeros(3))
 
 
 def test_adding_mismatched_units_is_a_trace_time_error(length):
