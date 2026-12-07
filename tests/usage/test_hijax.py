@@ -205,7 +205,7 @@ def test_scan_over_a_unitful_inside_quaxify(no_tracer_leak_check):
 
 
 def test_scan_under_jit_and_grad(no_tracer_leak_check, length):
-    """`jit` and `grad` ask the carry's type for `mat`/`vma`; JAX < 0.11.1 needs them."""
+    """`jit` and `grad` read `mat`/`vma` off the carry's type on JAX < 0.11.1."""
 
     def f(v):
         def body(carry, _):

@@ -19,7 +19,8 @@ import quax
 
 
 pytest.importorskip(
-    "quax.examples.hijax", reason="jax.experimental.hijax is unavailable",
+    "quax.examples.hijax",
+    reason="jax.experimental.hijax is unavailable",
     exc_type=ImportError,
 )
 
