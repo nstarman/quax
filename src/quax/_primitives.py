@@ -290,7 +290,8 @@ def _scan_slice(x: Any, length: int) -> Any:
     """
     aval = core.typeof(x)
     if getattr(aval, "is_high", False):
-        return core.mapped_leading_aval(length, aval).vspace_zero()
+        step: Any = core.mapped_leading_aval(length, aval)  # a HiType
+        return step.vspace_zero()
     return jax.ShapeDtypeStruct(x.shape[1:], x.dtype)
 
 
