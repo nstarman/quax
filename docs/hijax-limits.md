@@ -53,6 +53,7 @@ of each variable, such as `a:u[]{kg}`, is the same in both.
 **Workaround for Jacobians.** The limit is on a hijax *argument*. Build the hijax
 value inside the function from a plain array and differentiate that:
 
+<!--- skip: start if(not have_hijax, 'hijax needs a newer JAX than quax does') -->
 ```python
 import jax
 import jax.numpy as jnp
@@ -66,6 +67,8 @@ def energy(a):
 
 print(jax.hessian(energy)(jnp.arange(3.0)).shape)  # (3, 3)
 ```
+
+<!--- skip: end -->
 
 ## Pytrees and the ecosystem
 
