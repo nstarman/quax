@@ -7,8 +7,8 @@ on [`quax.experimental.hijax`](experimental.md); see
 
 | | |
 |---|---|
-| Minimum JAX | 0.10.2 ([`quax.experimental.hijax.HIJAX_FLOOR`](experimental.md)) |
-| Import failure | `ImportError` naming the missing hijax objects |
+| Tested JAX | 0.10.2 and later ([`quax.experimental.hijax.HIJAX_FLOOR`](experimental.md)); 0.11.1 or later recommended. See [what does not work](../hijax-limits.md#jax-versions) |
+| Import failure | `ImportError` on a JAX whose hijax lacks the objects Quax needs, naming the JAX version and, where they can be found, what is missing |
 | Dimensions | shared with `quax.examples.unitful`: import `meters`, `kilograms`, `seconds`, `Dimension` from there |
 
 ## Supported operations
@@ -20,7 +20,7 @@ operation is an error rather than a silent loss of units.
 | Primitive | Operands | Units of the result |
 |---|---|---|
 | `mul_p` | two `Unitful`s, or a `Unitful` and an array | product of the operands' |
-| `add_p` | two `Unitful`s | the operands', which must be equal |
+| `add_p` | two `Unitful`s, or a `Unitful` and a plain array (dimensionless) | the operands', which must be equal |
 | `integer_pow_p` | one `Unitful` | the operand's, exponents multiplied |
 | `reduce_sum_p` | one `Unitful` | the operand's |
 | `broadcast_in_dim_p` | one `Unitful` | the operand's |
@@ -35,9 +35,11 @@ operation is an error rather than a silent loss of units.
 | `jax.jit` | Supported. On JAX 0.10.2 and 0.11.0 only, trips `JAX_CHECK_TRACER_LEAKS` with a false report; see Limitations |
 | `jax.grad`, `jax.vjp` | Cotangent units are the inverse of the primal's |
 | `jax.jvp` | Tangent units are the primal's |
-| `jax.vmap` | Requires [`MAPPED`][quax.examples.hijax.MAPPED] as the `in_axes`/`out_axes` entry, and `axis_size` when no plain-array argument is mapped |
-| `jax.lax.scan` | Works with a `Unitful` carry; no spec needed |
-| `jax.shard_map` | Not supported: `UnitfulArrayTy` implements no `shard`, `unshard` or `nospec` |
+| `jax.vmap` | Requires [`MAPPED`][quax.examples.hijax.MAPPED] as the `in_axes`/`out_axes` entry, and `axis_size` when no plain-array argument is mapped. A per-example scalar combined with a per-example array is broadcast for you |
+| `jax.lax.scan` | Works with a `Unitful` carry, eagerly, under `jit` and under `grad`; no spec needed. Scanning over `Unitful` `xs` needs `length=`. `jax.vmap` of a scan over a `Unitful` carry fails: use `quaxify(vmap(...))` |
+| `jax.jacfwd`, `jax.jacrev`, `jax.hessian` | Not supported on a `Unitful` argument; see the [workaround](../hijax-limits.md#transformations) |
+| `jax.checkpoint`, `jax.linearize` | Not supported: the primitives define `jvp` and `vjp` but not `transpose` or `linearize` |
+| `jax.shard_map`, `jax.device_put` | Not supported: `UnitfulArrayTy` implements no `shard`, `unshard` or `nospec`. The error is an opaque `AttributeError` on JAX 0.10.2 |
 
 ## Limitations
 
@@ -82,10 +84,19 @@ See [the how-to](../how-to/transform-metadata-under-autodiff.md#avoid-two-traps)
 for the two rules that govern using them in traced code.
 
 ::: quax.examples.hijax.UnitfulArray
+    options:
+        filters:
+            - "!^_"
 
 ::: quax.examples.hijax.UnitfulArrayTy
+    options:
+        filters:
+            - "!^_"
 
 ::: quax.examples.hijax.UnitfulArraySpec
+    options:
+        filters:
+            - "!^_"
 
 `Units` is the canonical representation of physical units used throughout this
 module: a tuple of `(Dimension, exponent)` pairs, sorted by dimension name, with

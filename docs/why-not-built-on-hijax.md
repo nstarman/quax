@@ -28,8 +28,10 @@ than it first appears.
 
 ## Three reasons Quax cannot inherit from hijax
 
-Each of these is independent, and each is pinned by a test in
-`tests/unit/test_hijax_interop.py`.
+Each of these is independent. Only the second is pinned by a test, in
+`tests/unit/test_hijax_interop.py`. The other two, that a `HiType` is a type and
+that a hijax value must not be a pytree, are properties of JAX itself, and are
+demonstrated rather than asserted by the example type and its docstrings.
 
 **`HiType` is a type, not a value.** Its counterpart in Quax is not `Value` but
 the object [`quax.Value.aval`][] returns. So the question is not whether `Value`

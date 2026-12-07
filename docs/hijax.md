@@ -33,7 +33,8 @@ Quax cannot reach:
 That gives three answers.
 
 **Quax alone** is the default. It works on every JAX from 0.7.2, your value stays
-a pytree so `eqx.filter_*`, Optax and `jax.tree` keep working, and an operation
+a pytree so `eqx.filter_*`, Optax and `jax.tree` keep working (a hijax leaf
+loses all three; see [what does not work](hijax-limits.md)), and an operation
 you have not written a rule for falls back to `materialise` rather than failing.
 Metadata that only rides along — a name, a provenance tag, units you check but
 never differentiate — belongs here.
@@ -47,8 +48,11 @@ existing code has to run *and* you need one of those four capabilities.
 [`quax.experimental.hijax`](api/experimental.md) is the plumbing, and
 [`quax.examples.hijax`](api/hijax.md) is a worked type built on it.
 
-If you are unsure, start with Quax alone. Moving to the combination later changes
-how your rules are implemented, not what your users write.
+If you are unsure, start with Quax alone. Moving to the combination later is not
+free for your users either: a hijax leaf is opaque to `jax.tree`, Optax and
+`eqx.filter_*`, `vmap` outside `quaxify` needs the type's mapping spec, and
+`jacfwd`/`hessian` do not work on it. [What does not work](hijax-limits.md) has
+the full list.
 
 ## What the combination buys
 
@@ -98,6 +102,9 @@ velocity = hijax_units.Unitful(
 )
 
 print(jax.jit(quax.quaxify(lambda m, v: 0.5 * m * v**2)).trace(mass, velocity).jaxpr)
+# The text after each `=` varies between JAX releases (0.12 prints `Mul` where
+# 0.10.2 to 0.11.1 print `call_hi_primitive[_prim=Mul[{}]]`); the type of every
+# variable does not. On JAX 0.10.2:
 # { lambda ; a:u[]{kg} b:u[]{m s^-1}. let
 #     c:u[]{kg} = call_hi_primitive[_prim=Mul[{}]] 0.5:f32[] a
 #     d:u[]{m^2 s^-2} = call_hi_primitive[_prim=IntPow[{'y': 2}]] b
@@ -120,20 +127,24 @@ powers, sums and broadcasting, where the pure-Quax version needs a handful of
 short functions and gets its autodiff structurally.
 
 That cost scales with how many operations you need, not with how hard the type
-is. A dozen operations is a day's work; the whole of `jnp` is not a realistic
-target. It is the number to weigh when
+is. The whole of `jnp` is not a realistic target. It is the number to weigh when
 [choosing between the three](#which-should-you-use).
 
-Two limits are worth knowing before you commit. `jax.jacfwd`, `jax.hessian` and
+Two limits are worth knowing before you commit. A hijax-typed value is opaque to
+`jax.tree`, Optax and `eqx.filter_*`, and `jax.jacfwd`, `jax.hessian` and
 `jax.jacrev` do not work on a hijax-typed argument at all, though `jax.grad` and
-`jax.jvp` do. And hijax is experimental: it has renamed things in most recent
+`jax.jvp` do; [the full list](hijax-limits.md), with workarounds, is its own
+page. And hijax is experimental: it has renamed things in most recent
 releases, which is why [`quax.experimental.hijax`](api/experimental.md) resolves
 those names for you.
 
 ## Next
 
 - [Transform metadata under autodiff](how-to/transform-metadata-under-autodiff.md)
-  builds one.
+  builds one, and [Build a hijax value from scratch](how-to/build-a-hijax-value.md)
+  is a complete runnable skeleton of the pieces.
+- [What does not work](hijax-limits.md) is the list of limits, JAX versions and
+  stability promise.
 - [`quax.examples.hijax`](api/hijax.md) is the worked type, with the full list of
   what it supports.
 - [Why Quax is not built on hijax](why-not-built-on-hijax.md) is the design

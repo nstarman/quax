@@ -63,7 +63,8 @@ transformation you will apply to it. Weigh that against
 
 ## Build a type of your own
 
-Three steps. Copy the structure from
+[Build a hijax value from scratch](build-a-hijax-value.md) is a complete, runnable
+skeleton of all of this. In outline there are three steps. Copy the structure from
 [`quax.examples.hijax`](../api/hijax.md), which is the reference implementation
 for all of this.
 

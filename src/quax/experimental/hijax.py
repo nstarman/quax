@@ -59,8 +59,11 @@ from .._values import ArrayValue
 HIJAX_FLOOR: Final = "0.10.2"
 """The oldest JAX this module is tested against.
 
-Hijax exists earlier, but with a different enough surface -- notably no public
-`MappingSpec`, so no `vmap` -- that claiming support would be a guess.
+Informational: it is not compared with the installed JAX. Importing works on any
+JAX whose hijax exports the names resolved below, and raises `ImportError`
+otherwise. Hijax exists earlier, but with a different enough surface (`MappingSpec`
+is only reachable through `jax._src` before 0.11.0, for one) that claiming
+support below this would be a guess.
 """
 
 _TOO_OLD = (

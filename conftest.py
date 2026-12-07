@@ -61,6 +61,7 @@ pytest_collect_file = Sybil(
         "autodiff.md",
         "control-flow.md",
         "hijax.md",
+        "hijax-limits.md",
         "how-to/*.md",
         "tutorials/*.md",
         "how-quaxify-works.md",
