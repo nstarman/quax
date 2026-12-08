@@ -214,6 +214,12 @@ def hi_aval(x: Any, /) -> Any:
     which lower through a separate state object rather than the
     `lower_val`/`raise_val` pair used here.
     """
+    # `str` and scalar-type classes such as `jnp.float32` have registered
+    # abstractifiers that *raise* rather than decline. Neither can be a hi
+    # value, and both are legitimate leaves of a function's output, so rule
+    # them out before the lookup instead of swallowing errors from it.
+    if isinstance(x, (str, type)):
+        return None
     mappings = jax_core.pytype_aval_mappings
     for typ in type(x).__mro__:
         aval_fn = mappings.get(typ)

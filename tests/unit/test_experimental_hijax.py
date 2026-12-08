@@ -8,6 +8,7 @@ happens to a result that is not a hijax value.
 
 from typing import Any
 
+import equinox as eqx
 import jax
 import jax.lax as lax
 import jax.numpy as jnp
@@ -17,7 +18,9 @@ import quax
 
 
 pytest.importorskip(
-    "quax.experimental.hijax", reason="jax.experimental.hijax is unavailable"
+    "quax.experimental.hijax",
+    reason="jax.experimental.hijax is unavailable",
+    exc_type=ImportError,
 )
 
 import quax.examples.hijax._unitful_array as hi  # noqa: E402
@@ -147,3 +150,39 @@ def test_grad_still_gets_the_inverted_cotangent_units(tagged):
 
     assert grad.units == ((meters, -1),)
     assert jnp.allclose(grad.leaf.array, jnp.array([2.0, 4.0, 6.0]))
+
+
+def test_a_rule_with_no_positional_parameters_is_refused():
+    """The operand count is read from the signature; none means nothing to register."""
+
+    class Anon(HiValue):
+        pass
+
+    with pytest.raises(ValueError, match="takes no positional parameters"):
+        register_rules(Anon, {lax.neg_p: lambda *a, **k: a[0]})
+
+
+class Labelled(HiValue):
+    """A `HiValue` whose `__init__` takes more than the leaf, plus a static field."""
+
+    label: str = eqx.field(static=True)
+
+    def __init__(self, array: Any, label: str = "x", /) -> None:
+        self.leaf = (
+            array if isinstance(array, hi.UnitfulArray) else hi.wrap(array, meters)
+        )
+        self.label = label
+
+
+register_rules(Labelled, {lax.mul_p: hi.mul})
+
+
+def test_a_result_keeps_the_other_fields_of_its_operand():
+    """Re-wrapping must not call `__init__`, which would reset `label`."""
+    x = Labelled(jnp.ones(3), "kept")
+
+    out = quax.quaxify(lambda a: a * a)(x)
+
+    assert isinstance(out, Labelled)
+    assert out.label == "kept"
+    assert jax.typeof(out.leaf).units == ((meters, 2),)

@@ -1,6 +1,8 @@
 # quax.experimental
 
-Experimental APIs, which may change or be removed without notice.
+Experimental APIs, which may change or be removed without notice, and which
+are outside Quax's semantic-versioning promise. [What does not work](../hijax-limits.md)
+lists the known limits, the tested JAX versions and what is promised.
 
 ## quax.experimental.hijax
 
@@ -16,8 +18,8 @@ probing, so a rename upstream is absorbed here rather than in your code.
 
 | | |
 |---|---|
-| Minimum JAX | 0.10.2 (`quax.experimental.hijax.HIJAX_FLOOR`) |
-| Import failure | `ImportError` naming the missing hijax objects |
+| Tested JAX | 0.10.2 and later (`quax.experimental.hijax.HIJAX_FLOOR`, an informational constant: it is not checked at import). 0.11.1 or later is recommended |
+| Import failure | `ImportError` when JAX's hijax lacks an object this module needs, naming the JAX version and, where they can be found, what is missing |
 | Re-exported hijax names | `HiPrim`, `HiType`, `MappingSpec`, `ShapedArray`, `instantiate_zeros`, `register_hitype` |
 
 `HiPrim` is `VJPHiPrimitive` up to JAX 0.11.1 and `HiPrim` after it; importing
