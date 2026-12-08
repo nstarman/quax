@@ -1,13 +1,32 @@
 # Build a hijax value from scratch
 
 [Transform metadata under autodiff](transform-metadata-under-autodiff.md) says
-what the pieces are. This page is a complete, runnable skeleton of them, small
-enough to read in one sitting: a `Tagged` array that carries a string `tag` in
-its *type*, with one binary operation. Copy it and change the type's
-`to_ct_aval` to get a cotangent type of your own.
+*why* you would. This page is a complete, runnable walk-through of *how*, in
+small pieces: a `Tagged` array that carries a string `tag` in its **type**, with
+one binary operation. Change the type's `to_ct_aval` to get a cotangent type of
+your own.
 
-Everything below is experimental: see
-[what does not work](../hijax-limits.md) before you commit.
+Everything below is experimental: see [what does not work](../hijax-limits.md)
+before you commit.
+
+## Who owns what
+
+There are two libraries on this page, and the line between them matters. Almost
+all of the work is **JAX's hijax API**: you define a type, its operations and
+their derivative rules, and JAX calls them. **Quax adds one thing on top**: it
+lets code you did not write (`a + a`, `jnp.*`, a solver) run on your type. If you
+never need that, you can stop after step 3 and use no Quax at all.
+
+| | JAX hijax (`jax.experimental.hijax`) | Quax (`quax.experimental.hijax`) |
+|---|---|---|
+| Defines | a *type* (`HiType`), its *primitives* (`HiPrim`), and the derivative, batching and lowering rules | a *value* that holds one hijax value (`HiValue`) and the map from `lax` primitives to your hijax functions (`register_rules`) |
+| You write | the type, one `HiPrim` per operation | a few lines of constructor, and one dictionary |
+| JAX calls it for | `jit`, `grad`, `jvp`, `vmap`, `scan` | `quaxify`, and so unmodified `jnp`/`lax` code |
+| Stable? | No: renamed in most releases | No: follows JAX, and absorbs the renames |
+
+Imports follow the same line. The hijax names that every JAX from 0.10.2 exports
+come **from JAX**. Two names moved between releases, so those come **from Quax**,
+which resolves them for you:
 
 <!--- skip: start if(not have_hijax, 'hijax needs a newer JAX than quax does') -->
 ```python
@@ -15,80 +34,156 @@ from dataclasses import dataclass
 from typing import Any
 
 import jax
-import jax._src.core as jax_core
 import jax.numpy as jnp
 from jax import lax
 
-import quax
-from quax.experimental.hijax import (
-    HiPrim, HiType, HiValue, instantiate_zeros, MappingSpec, register_hitype,
-    register_rules, ShapedArray,
+# --- JAX: the hijax API, the same on every JAX from 0.10.2 ---------------------
+from jax.experimental.hijax import (
+    HiType,  # the type of a hijax value
+    instantiate_zeros,  # turn a symbolic-zero tangent into a real value
+    register_hitype,  # tell JAX which type a Python value has
+    ShapedArray,  # a plain array type, for the arrays a hijax type is made of
 )
 
+# --- JAX, but renamed between releases: import them through Quax --------------
+#   HiPrim:      `VJPHiPrimitive` up to JAX 0.11.1, `HiPrim` from 0.12
+#   MappingSpec: reachable only from `jax._src` before JAX 0.11.0
+from quax.experimental.hijax import HiPrim, MappingSpec
 
+# --- Quax: the wrapper and the rule registration ------------------------------
+import quax
+from quax.experimental.hijax import HiValue, register_rules
+```
+
+## Step 1 (JAX): the value
+
+A hijax value is an ordinary frozen dataclass. It must **not** be a pytree: JAX
+flattens a pytree into its leaves *before* it looks up hijax types, so a pytree
+can never carry one.
+
+Under a trace you hold a *tracer* of the hijax type, not a `Tagged`, so a plain
+`isinstance(x, Tagged)` would answer no in exactly the code that has to work
+under tracing. A small metaclass fixes that; `jax.typeof` is how it asks a tracer
+for its type. (Hijax's own `Box` and `Log` use the same trick.)
+
+```python
 class _Meta(type):
-    """`isinstance(tracer, Tagged)` is true for a tracer of a `Tagged`'s type."""
-
     def __instancecheck__(cls, obj):
         return super().__instancecheck__(obj) or (
-            isinstance(obj, jax_core.Tracer) and isinstance(jax.typeof(obj), TaggedTy)
+            isinstance(obj, jax.core.Tracer) and isinstance(jax.typeof(obj), TaggedTy)
         )
 
 
 @dataclass(frozen=True)
-class Tagged(metaclass=_Meta):  # a hijax value: NOT a pytree
+class Tagged(metaclass=_Meta):
     array: Any
     tag: str
+```
 
+## Step 2 (JAX): the type
 
+The type is what JAX sees in a jaxpr. It is frozen and hashable, because it is
+stored in jaxprs, and holds no arrays or tracers: only static facts (shape, dtype,
+and here the `tag`).
+
+```python
 @dataclass(frozen=True)
 class TaggedSpec(MappingSpec):
-    pass
+    """Says which axis of a `Tagged` is mapped, for `vmap` and `scan`."""
 
 
 @dataclass(frozen=True)
-class TaggedTy(HiType):  # frozen and hashable: it lives in jaxprs
+class TaggedTy(HiType):
     shape: tuple
     dtype: Any
     tag: str
 
-    # `lax.scan` under `jit`/`grad` reads `mat` (and `vma` on older JAX) off a
-    # carry's type, and `ndim` is read by a few transformations.
+    # -- lowering: the plain arrays this type is made of, and how to convert
+    def lo_ty(self):
+        return [ShapedArray(self.shape, self.dtype)]
+
+    def lower_val(self, v):
+        return [v.array]
+
+    def raise_val(self, array):
+        return Tagged(array, self.tag)
+
+    # -- autodiff: the tangent and cotangent *types*. They are separate methods,
+    # so a cotangent need not have the primal's type. Change `to_ct_aval` to
+    # make yours differ, as `quax.examples.hijax` does for units.
+    def to_tangent_aval(self):
+        return self
+
+    def to_ct_aval(self):
+        return self
+
+    def vspace_zero(self):  # needed because the tangent type is itself hijax
+        return Tagged(jnp.zeros(self.shape, self.dtype), self.tag)
+
+    def vspace_add(self, x, y):  # ... and so must accumulate
+        return add(x, y)
+
+    # -- vmap and scan: how the type loses and gains a leading axis
+    def dec_rank(self, size, spec):
+        return TaggedTy(self.shape[1:], self.dtype, self.tag)
+
+    def inc_rank(self, size, spec):
+        return TaggedTy((size, *self.shape), self.dtype, self.tag)
+
+    def leading_axis_spec(self):
+        return TaggedSpec()
+
+    # -- attributes JAX reads off a type. `scan` under `jit`/`grad` needs `mat`
+    # (and `vma` on older JAX) from a carry's type; a plain array type of the
+    # same shape and dtype is the right answer for both.
     ndim = property(lambda s: len(s.shape))
     mat = property(lambda s: ShapedArray(s.shape, s.dtype).mat)
     vma = property(lambda s: ShapedArray(s.shape, s.dtype).vma)
 
-    def lo_ty(self): return [ShapedArray(self.shape, self.dtype)]
-    def lower_val(self, v): return [v.array]
-    def raise_val(self, array): return Tagged(array, self.tag)
-    def to_tangent_aval(self): return self
-    def to_ct_aval(self): return self  # change this for a different cotangent type
-    def vspace_zero(self): return Tagged(jnp.zeros(self.shape, self.dtype), self.tag)
-    def vspace_add(self, x, y): return add(x, y)
-    def dec_rank(self, size, spec): return TaggedTy(self.shape[1:], self.dtype, self.tag)
-    def inc_rank(self, size, spec): return TaggedTy((size, *self.shape), self.dtype, self.tag)
-    def leading_axis_spec(self): return TaggedSpec()
-    def str_short(self, short_dtypes=False, **kw):
+    # -- how it prints in a jaxpr, e.g. `a:tag[3]{demo}`
+    def str_short(self, short_dtypes=False, **kwargs):
         return f"tag[{','.join(map(str, self.shape))}]{{{self.tag}}}"
+
     __repr__ = str_short
 
 
 register_hitype(Tagged, lambda v: TaggedTy(v.array.shape, v.array.dtype, v.tag))
+```
 
+`register_hitype` is the link between the two classes: given a `Tagged`, JAX now
+knows its type is a `TaggedTy`.
 
+## Step 3 (JAX): the primitives
+
+A hijax type gets no operations for free. Each one is a `HiPrim`: its typing rule
+(`in_avals`, `out_aval`, `params`), its implementation (`expand`), and one rule
+for each transformation you intend to support (`jvp` for forward mode, `vjp_fwd`
+and `vjp_bwd_retval` for reverse mode, `batch` for `vmap`). Two are needed just to
+cross the boundary between plain arrays and `Tagged`:
+
+```python
 class Wrap(HiPrim):
-    """`array -> Tagged`: how to build a `Tagged` under a trace."""
+    """`array -> Tagged`. The way to build a `Tagged` under a trace."""
+
     def __init__(self, a, tag):
         self.in_avals = (a,)
         self.out_aval = TaggedTy(a.shape, a.dtype, tag)
         self.params = {"tag": tag}
         super().__init__()
-    def expand(self, x): return Tagged(x, self.tag)
+
+    def expand(self, x):
+        return Tagged(x, self.tag)
+
     def jvp(self, primals, tangents):
         (x,), (t,) = primals, tangents
         return self(x), self(instantiate_zeros(t))
-    def vjp_fwd(self, nzs, x): return self(x), None
-    def vjp_bwd_retval(self, res, g): return (unwrap(instantiate_zeros(g)),)
+
+    def vjp_fwd(self, nzs, x):
+        return self(x), None
+
+    def vjp_bwd_retval(self, res, g):
+        return (unwrap(instantiate_zeros(g)),)
+
     def batch(self, axis_data, args, dims):
         (x,), (d,) = args, dims
         return self(jnp.moveaxis(x, d, 0) if d is not None else x), TaggedSpec()
@@ -96,44 +191,103 @@ class Wrap(HiPrim):
 
 class Unwrap(HiPrim):
     """`Tagged -> array`."""
+
     def __init__(self, ty):
         self.in_avals = (ty,)
         self.out_aval = ShapedArray(ty.shape, ty.dtype)
         self.params = {}
         super().__init__()
-    def expand(self, t): return t.array
+
+    def expand(self, t):
+        return t.array
+
     def jvp(self, primals, tangents):
         (t,), (tt,) = primals, tangents
         return self(t), self(instantiate_zeros(tt))
-    def vjp_fwd(self, nzs, t): return self(t), None
-    def vjp_bwd_retval(self, res, g): return (wrap(g, self.in_avals[0].tag),)
+
+    def vjp_fwd(self, nzs, t):
+        return self(t), None  # a residual must be a JAX value: keep none
+
+    def vjp_bwd_retval(self, res, g):
+        return (wrap(g, self.in_avals[0].tag),)  # read statics off `in_avals`
+
     def batch(self, axis_data, args, dims):
         (t,), (d,) = args, dims
         return self(t), 0 if d is not None else None
+```
 
+Then the operation itself. `add` does not change the type, so its cotangent rule
+passes the cotangent to both operands:
 
+```python
 class Add(HiPrim):
     def __init__(self, ty):
         self.in_avals = (ty, ty)
         self.out_aval = ty
         self.params = {}
         super().__init__()
-    def expand(self, x, y): return Tagged(x.array + y.array, self.out_aval.tag)
+
+    def expand(self, x, y):
+        return Tagged(x.array + y.array, self.out_aval.tag)
+
     def jvp(self, primals, tangents):
         return self(*primals), self(*map(instantiate_zeros, tangents))
-    def vjp_fwd(self, nzs, x, y): return self(x, y), None
+
+    def vjp_fwd(self, nzs, x, y):
+        return self(x, y), None
+
     def vjp_bwd_retval(self, res, g):
         g = instantiate_zeros(g)
         return g, g
+
     def batch(self, axis_data, args, dims):
         return self(*args), TaggedSpec()
+```
+
+Three one-line helpers build a primitive from the argument *types* and apply it
+at once. This is the idiom: calling `Tagged(...)` directly under a trace would
+hide a tracer inside a container JAX treats as a constant.
+
+```python
+def wrap(array, tag):
+    return Wrap(jax.typeof(array), tag)(array)
 
 
-def wrap(array, tag): return Wrap(jax.typeof(array), tag)(array)
-def unwrap(t): return Unwrap(jax.typeof(t))(t)
-def add(x, y): return Add(jax.typeof(x))(x, y)
+def unwrap(t):
+    return Unwrap(jax.typeof(t))(t)
 
 
+def add(x, y):
+    return Add(jax.typeof(x))(x, y)
+```
+
+**That is a complete hijax type, and none of it mentions Quax.** It already works
+with plain JAX transformations (`jit` too), called through the functions above:
+
+```python
+def f(a):
+    t = wrap(a, "demo")
+    return unwrap(add(t, t)).sum()
+
+
+print(f(jnp.arange(3.0)))  # 6.0
+print(jax.grad(f)(jnp.arange(3.0)))  # [2. 2. 2.]
+```
+
+What you do *not* get is `t + t` or `jnp.add(t, t)`: `jnp` functions reject a
+hijax type, and every operation you want is a function you write. That is the
+gap Quax fills.
+
+## Step 4 (Quax): run existing code on it
+
+Quax's contribution is two things, both small. [`HiValue`][quax.experimental.hijax.HiValue]
+is a `quax.Value` that holds one hijax value as its single leaf. Give it a
+friendly constructor, and take care not to wrap twice: a hijax tracer already
+passes `equinox.is_array_like`, so test for your own value class instead.
+[`register_rules`][quax.experimental.hijax.register_rules] then maps a `lax`
+primitive to the hijax function that implements it.
+
+```python
 class TaggedArray(HiValue):
     def __init__(self, array, tag=""):
         self.leaf = array if isinstance(array, Tagged) else wrap(array, tag)
@@ -142,45 +296,59 @@ class TaggedArray(HiValue):
 register_rules(TaggedArray, {lax.add_p: add})
 ```
 
-Then use it. Nothing here is specific to `add`; the same four moves give you any
-other operation.
+Now unmodified code runs on it. `quaxify` is Quax; the jaxpr it prints is
+JAX's, and shows the type of every variable:
 
 ```python
 x = TaggedArray(jnp.arange(3.0), "demo")
+
 print(jax.make_jaxpr(quax.quaxify(lambda a: a + a))(x))
 # The jaxpr shows `a:tag[3]{demo}`. The text after `=` differs between JAX
 # releases, but the type of every variable does not.
+
 y = quax.quaxify(lambda a: a + a)(x)
-print(y.leaf)
-g = jax.grad(lambda v: unwrap(quax.quaxify(lambda a: a + a)(v).leaf).sum())(x)
-print(g.leaf)
-print(jax.vmap(quax.quaxify(lambda a: a + a), in_axes=TaggedSpec(), out_axes=TaggedSpec(), axis_size=3)(TaggedArray(jnp.ones((3, 2)), "d")).leaf)
+print(y.leaf)  # Tagged(array=Array([0., 2., 4.], dtype=float32), tag='demo')
+```
+
+Only `add_p` has a rule, so any other operation (`a * a`, `jnp.sum(a)`) raises
+`Refusing to materialise TaggedArray`. That is deliberate: falling back to a plain
+array would silently drop the `tag`. Add a primitive and a `register_rules` entry
+for each operation you need.
+
+Autodiff and `vmap` are JAX's, driven by the rules you wrote in step 3. Put
+`grad` *outside* `quaxify`, and give `vmap` the spec:
+
+```python
+loss = lambda v: unwrap(quax.quaxify(lambda a: a + a)(v).leaf).sum()
+print(jax.grad(loss)(x).leaf)  # Tagged(array=Array([2., 2., 2.], ...), tag='demo')
+
+batched = TaggedArray(jnp.ones((3, 2)), "d")
+mapped = jax.vmap(
+    quax.quaxify(lambda a: a + a),
+    in_axes=TaggedSpec(),
+    out_axes=TaggedSpec(),
+    axis_size=3,
+)
+print(mapped(batched).leaf.array.shape)  # (3, 2)
 ```
 
 <!--- skip: end -->
 
-## What each piece is for
-
-| Piece | Why it exists |
-|---|---|
-| `Tagged` | The hijax *value*. A frozen dataclass and **not** a pytree: JAX flattens a pytree to its leaves before it consults the type registry, so a pytree can never carry a hijax type. |
-| `_Meta` | Under a trace you hold a tracer of `TaggedTy`, not a `Tagged`; this makes `isinstance` answer yes for both. |
-| `TaggedTy` | The hijax *type*. Frozen and hashable, because it is stored in jaxprs, and free of arrays and tracers. `lo_ty`/`lower_val`/`raise_val` say which arrays it is made of. `to_tangent_aval`/`to_ct_aval` say what its tangent and cotangent types are; the two may differ. `vspace_zero`/`vspace_add` are needed when the tangent type is itself a hijax type. |
-| `TaggedSpec`, `dec_rank`, `inc_rank`, `leading_axis_spec` | What `jax.vmap` and, through it, `jax.lax.scan` need. `scan` asks the type for its leading-axis spec, so a type without these cannot be a carry. |
-| `Wrap`, `Unwrap`, `Add` | One `HiPrim` per operation: `in_avals`, `out_aval` and `params` fix the typing rule; `expand` is the implementation; `jvp`, `vjp_fwd` and `vjp_bwd_retval` are forward and reverse mode; `batch` is `vmap`. |
-| `wrap`, `unwrap`, `add` | Build a primitive from the argument *types* and apply it at once. This is the idiom: calling `Tagged(...)` under a trace would hide a tracer inside a constant. |
-| `TaggedArray` | The `quax.Value`: one `Tagged` leaf, and `register_rules` to route `lax.add_p` to `add`. |
-
 ## Rules that bite
 
-- A batch rule is called even when nothing is batched, and must return the
-  output spec (or `None`).
+Mostly JAX's:
+
+- A batch rule is called even when nothing is batched, and must return the output
+  spec (or `None`).
 - An unbatched operand next to a batched one needs a leading axis added by hand.
-  A *scalar* operand also has to be broadcast to its peers' per-example shape:
-  see `_align_ranks` in `quax.examples.hijax`.
-- `register_rules` forwards a primitive's parameters only to keyword-only
-  arguments of your function. Adapt with a lambda when they do not line up.
+  A *scalar* operand also has to be broadcast to its peers' per-example shape: see
+  `_align_ranks` in `quax.examples.hijax`.
 - A residual returned from `vjp_fwd` must be a JAX value. Read statics such as a
   tag from `self.in_avals` instead.
-- Give the type `ndim`, `mat` and `vma` (as above) if it is to be a `scan` carry
-  under `jit` or `grad` on JAX below 0.11.1.
+
+Quax's:
+
+- `register_rules` forwards a primitive's parameters only to keyword-only
+  arguments of your function. Adapt with a lambda when they do not line up.
+- `grad` inside `quaxify` cannot see your hijax type, only the plain array type
+  that `HiValue` reports, so it cannot use a different cotangent type.
