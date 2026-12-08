@@ -352,18 +352,21 @@ def _align_ranks(size: int, args: Sequence[Any]) -> tuple[Any, ...]:
     """
     avals = [jax.typeof(a) for a in args]
     target = max((a.shape for a in avals), key=len)
-    out = []
-    for arg, aval in zip(args, avals, strict=True):
-        if len(aval.shape) < len(target):
-            if isinstance(aval, UnitfulArrayTy):
-                arg = broadcast_in_dim(arg, target, (0,))
-            else:
-                arg = jnp.broadcast_to(
-                    arg.reshape(aval.shape + (1,) * (len(target) - len(aval.shape))),
-                    target,
-                )
-        out.append(arg)
-    return tuple(out)
+
+    def to_target(arg: Any, aval: Any) -> Any:
+        # Only a per-example scalar `(size,)` can be lower-rank (anything else
+        # is rejected by `_result_type`), so the batch axis is axis 0.
+        bcast = (
+            broadcast_in_dim
+            if isinstance(aval, UnitfulArrayTy)
+            else jax.lax.broadcast_in_dim
+        )
+        return bcast(arg, target, (0,))
+
+    return tuple(
+        to_target(arg, aval) if len(aval.shape) < len(target) else arg
+        for arg, aval in zip(args, avals, strict=True)
+    )
 
 
 class Wrap(HiPrim):
