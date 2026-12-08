@@ -61,24 +61,20 @@ A hijax value is an ordinary frozen dataclass. It must **not** be a pytree: JAX
 flattens a pytree into its leaves *before* it looks up hijax types, so a pytree
 can never carry one.
 
-Under a trace you hold a *tracer* of the hijax type, not a `Tagged`, so a plain
-`isinstance(x, Tagged)` would answer no in exactly the code that has to work
-under tracing. A small metaclass fixes that; `jax.typeof` is how it asks a tracer
-for its type. (Hijax's own `Box` and `Log` use the same trick.)
-
 ```python
-class _Meta(type):
-    def __instancecheck__(cls, obj):
-        return super().__instancecheck__(obj) or (
-            isinstance(obj, jax.core.Tracer) and isinstance(jax.typeof(obj), TaggedTy)
-        )
-
-
 @dataclass(frozen=True)
-class Tagged(metaclass=_Meta):
+class Tagged:
     array: Any
     tag: str
 ```
+
+One consequence to keep in mind: under a trace you hold a *tracer* of the hijax
+type, not a `Tagged`, so `isinstance(x, Tagged)` is `False` for it. Ask for the
+*type* instead, with `isinstance(jax.typeof(x), TaggedTy)`, which is true for a
+`Tagged` and for a tracer of one. (`quax.examples.hijax` instead gives its value
+class a metaclass that makes `isinstance` itself answer yes for tracers, as
+hijax's own `Box` and `Log` do. That is only worth it if you want `isinstance` to
+work everywhere; this page does not need it.)
 
 ## Step 2 (JAX): the type
 
@@ -283,14 +279,16 @@ gap Quax fills.
 Quax's contribution is two things, both small. [`HiValue`][quax.experimental.hijax.HiValue]
 is a `quax.Value` that holds one hijax value as its single leaf. Give it a
 friendly constructor, and take care not to wrap twice: a hijax tracer already
-passes `equinox.is_array_like`, so test for your own value class instead.
+passes `equinox.is_array_like`, so test for your own hijax *type* instead.
 [`register_rules`][quax.experimental.hijax.register_rules] then maps a `lax`
 primitive to the hijax function that implements it.
 
 ```python
 class TaggedArray(HiValue):
     def __init__(self, array, tag=""):
-        self.leaf = array if isinstance(array, Tagged) else wrap(array, tag)
+        # Not `isinstance(array, Tagged)`: that is False for a tracer of a `Tagged`.
+        is_tagged = isinstance(jax.typeof(array), TaggedTy)
+        self.leaf = array if is_tagged else wrap(array, tag)
 
 
 register_rules(TaggedArray, {lax.add_p: add})
