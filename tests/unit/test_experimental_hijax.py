@@ -214,3 +214,18 @@ def test_register_rules_is_deprecated():
 
     with pytest.warns(DeprecationWarning, match="quax.register"):
         register_rules(Fresh, {lax.neg_p: lambda q: q})
+
+
+def test_only_the_leaf_annotation_is_read():
+    """An unresolvable annotation on another field must not hide `leaf`."""
+    from quax._dispatch import _leaf_owners
+
+    class Leafy:
+        pass
+
+    class WithOther(HiValue):
+        leaf: Leafy
+        meta: "NotDefinedAnywhere"  # noqa: F821  # type: ignore[name-defined]
+
+    assert _leaf_owners.get(Leafy) is WithOther
+    del _leaf_owners[Leafy]

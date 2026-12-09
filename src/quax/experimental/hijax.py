@@ -32,7 +32,7 @@ __all__ = (
     "register_rules",
 )
 
-import inspect
+import sys
 import warnings
 from collections.abc import Callable, Mapping
 from typing import Any, Final
@@ -128,6 +128,40 @@ if _MISSING:  # pragma: no cover -- needs an old JAX to reach
 # ---------------------------------------------------------------------------
 
 
+def _leaf_annotation(cls: type, /) -> Any:
+    """The type `cls` itself declares for `leaf`, or `None`.
+
+    Reads only that one annotation, so an unresolvable annotation on another
+    field does not hide it. From Python 3.14 (PEP 649) class annotations are
+    evaluated lazily and are not in the class `__dict__`.
+    """
+    if sys.version_info >= (3, 14):
+        import annotationlib  # pyright: ignore[reportMissingImports]
+
+        anns = annotationlib.get_annotations(
+            cls, format=annotationlib.Format.FORWARDREF
+        )
+    else:
+        anns = cls.__dict__.get("__annotations__", {})
+    if "leaf" not in anns:
+        return None
+    ann = anns["leaf"]
+    source = ann if isinstance(ann, str) else getattr(ann, "__forward_arg__", None)
+    if isinstance(source, str):  # a string or a forward reference
+        module = sys.modules.get(cls.__module__)
+        try:
+            ann = eval(source, vars(module) if module else {}, dict(vars(cls)))  # noqa: S307
+        except Exception:
+            warnings.warn(
+                f"cannot resolve `{cls.__name__}.leaf: {source}`, so "
+                "`quax.register` will not infer `unwrap=` from it. Pass "
+                f"`unwrap={cls.__name__}` explicitly.",
+                stacklevel=3,
+            )
+            return None
+    return ann
+
+
 class HiValue(ArrayValue):
     """A `quax.ArrayValue` whose single pytree leaf is a hijax value.
 
@@ -166,14 +200,8 @@ class HiValue(ArrayValue):
         super().__init_subclass__(**kwargs)
         # A subclass that annotates `leaf` with its hijax value class lets
         # `quax.register` recognise rules written against that class.
-        # `inspect.get_annotations`, not `cls.__dict__["__annotations__"]`:
-        # from Python 3.14 (PEP 649) annotations are evaluated lazily and are
-        # not in the class `__dict__`.
-        try:
-            ann = inspect.get_annotations(cls, eval_str=True).get("leaf")
-        except Exception:  # an unresolvable string annotation
-            ann = None
-        if isinstance(ann, type) and ann is not object:
+        ann = _leaf_annotation(cls)
+        if ann is not None:
             _register_leaf_type(ann, cls)
 
     @classmethod
@@ -239,29 +267,6 @@ def _rewrap(cls: type[HiValue], args: tuple[Any, ...], leaf: Any, /) -> HiValue:
     """
     template = next(a for a in args if isinstance(a, cls))
     return eqx.tree_at(lambda v: v.leaf, template, leaf)
-
-
-def _arity(fn: Callable[..., Any], /) -> int:
-    """How many positional arguments `fn` takes."""
-    return sum(
-        p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)
-        for p in inspect.signature(fn).parameters.values()
-    )
-
-
-def _forwarded_params(fn: Callable[..., Any], /) -> set[str] | None:
-    """Which primitive params to pass to `fn`; `None` means all of them.
-
-    A primitive passes every parameter it carries, and most hijax functions
-    accept none of them -- `mul_p` alone passes `out_dtype`, which would be a
-    `TypeError` for a two-argument `mul`. So forward only what the callable
-    names as keyword-only, unless it takes `**kwargs` and can sort them out
-    itself.
-    """
-    params = inspect.signature(fn).parameters.values()
-    if any(p.kind is p.VAR_KEYWORD for p in params):
-        return None
-    return {p.name for p in params if p.kind is p.KEYWORD_ONLY}
 
 
 def register_rules(

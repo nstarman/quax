@@ -147,3 +147,65 @@ def test_unwrap_refuses_star_args():
 def test_unwrap_needs_the_hooks():
     with pytest.raises(TypeError, match="unwrap_operands"):
         quax.register(_fresh("test_nohooks"), unwrap=Boxed)(lambda x: x)
+
+
+def test_a_forward_reference_annotation_still_dispatches(tmp_path, monkeypatch):
+    """A rule may name a class defined later in its own module."""
+    module = tmp_path / "fwd_rules_mod.py"
+    module.write_text(
+        "import equinox as eqx, jax, jax.numpy as jnp, quax\n"
+        "from jax import lax\n"
+        "@quax.register(lax.neg_p)\n"
+        "def neg_later(x: 'Later') -> 'Later':\n"
+        "    return Later(-x.array)\n"
+        "class Later(quax.ArrayValue):\n"
+        "    array: jax.Array = eqx.field(converter=jnp.asarray)\n"
+        "    def materialise(self): return self.array\n"
+        "    def aval(self):\n"
+        "        return jax.core.ShapedArray(self.array.shape, self.array.dtype)\n"
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    import fwd_rules_mod  # type: ignore[import-not-found]
+
+    out = quax.quaxify(lambda a: -a)(fwd_rules_mod.Later(1.0))
+    assert isinstance(out, fwd_rules_mod.Later)
+    assert float(out.array) == -1.0
+
+
+def test_unwrap_with_no_matching_operand_is_an_error():
+    """It used to register nothing, so the error came only at dispatch."""
+
+    def jax_array_rule(x: jax.Array) -> Any:
+        return x
+
+    with pytest.raises(TypeError, match="no operand"):
+        quax.register(_fresh("test_nomatch2"), unwrap=_Unwrapping)(jax_array_rule)
+
+
+def test_generic_leaf_types_are_not_claimed():
+    from quax._dispatch import _leaf_owners, _register_leaf_type
+
+    for leaf in (Any, object, int, jax.Array, Boxed):
+        _register_leaf_type(leaf, _Unwrapping)
+        assert leaf not in _leaf_owners
+
+
+def test_two_unrelated_classes_cannot_claim_one_leaf_type():
+    from quax._dispatch import _leaf_owners, _register_leaf_type
+
+    class Leaf:
+        pass
+
+    class Sub(_Unwrapping):
+        pass
+
+    _register_leaf_type(Leaf, _Unwrapping)
+    _register_leaf_type(Leaf, Sub)  # a subclass re-declaring keeps the base
+    assert _leaf_owners[Leaf] is _Unwrapping
+
+    class Unrelated:
+        pass
+
+    with pytest.raises(TypeError, match="both declare"):
+        _register_leaf_type(Leaf, Unrelated)
+    del _leaf_owners[Leaf]
