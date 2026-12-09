@@ -396,9 +396,11 @@ Hard constraints, if you do reach for hijax:
   a primitive. A quax tracer also will not forward attributes from a hijax leaf,
   though a bare hijax tracer does.
 - **Do not hand-roll the wrapper.** `quax.experimental.hijax` has `HiValue`
-  (supplies `aval`/`materialise` and the `leaf` field, correctly) and
-  `register_rules(cls, {primitive: hijax_fn})`, which generates the dispatch
-  rules including the mixed operand combinations. It also re-exports the
+  (supplies `aval`/`materialise` and the `leaf` field, correctly), and
+  `quax.register(primitive, unwrap=cls)(hijax_fn)` registers a rule written
+  against the leaf, generating the mixed operand combinations. (`unwrap` is
+  inferred when `hijax_fn`'s operands are annotated with the leaf type that
+  `cls` declares as `leaf: HiType`.) `register_rules` is a deprecated shim. It also re-exports the
   hijax names, so a rename upstream never reaches your code.
 - Working example: `quax.examples.hijax`. User-facing guidance:
   `docs/hijax.md`. Why quax is not built on hijax, with the three constraints

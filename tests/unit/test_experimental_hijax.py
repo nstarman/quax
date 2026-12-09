@@ -130,14 +130,18 @@ def test_generated_rules_are_named_after_the_primitive_and_operands():
     assert "mul_arraylike_tagged" in names
 
 
-def test_a_multiple_results_primitive_is_refused():
+def test_a_multiple_results_primitive_wraps_each_result():
+    """Unified `register`: each hi result of a multi-result primitive is wrapped."""
     import jax.extend.core as jexc
 
     primitive = jexc.Primitive("test_multi")
     primitive.multiple_results = True
+    quax.register(primitive, unwrap=Tagged)(lambda q: [q, q])
 
-    with pytest.raises(NotImplementedError, match="multiple results"):
-        register_rules(Tagged, {primitive: lambda q: q})
+    (method,) = quax._dispatch._rules[primitive].methods
+    x = Tagged(jnp.ones(2), meters)
+    out = method.implementation(x)
+    assert [type(o) for o in out] == [Tagged, Tagged]
 
 
 def test_grad_still_gets_the_inverted_cotangent_units(tagged):
@@ -158,8 +162,10 @@ def test_a_rule_with_no_positional_parameters_is_refused():
     class Anon(HiValue):
         pass
 
-    with pytest.raises(ValueError, match="takes no positional parameters"):
+    with pytest.raises(TypeError, match="takes `\\*args`"):
         register_rules(Anon, {lax.neg_p: lambda *a, **k: a[0]})
+    with pytest.raises(ValueError, match="takes no positional parameters"):
+        register_rules(Anon, {lax.neg_p: lambda **k: 0})
 
 
 class Labelled(HiValue):
@@ -186,3 +192,25 @@ def test_a_result_keeps_the_other_fields_of_its_operand():
     assert isinstance(out, Labelled)
     assert out.label == "kept"
     assert jax.typeof(out.leaf).units == ((meters, 2),)
+
+
+def test_a_leaf_annotation_infers_unwrap():
+    """`Unitful` declares `leaf: UnitfulArray`, so a rule on it unwraps `Unitful`."""
+    from quax.examples.hijax import Unitful
+
+    types = {
+        tuple(m.signature.types)
+        for m in quax._dispatch._rules[lax.reduce_sum_p].methods
+        if Unitful in m.signature.types
+    }
+    assert types == {(Unitful,)}
+    out = quax.quaxify(jnp.sum)(Unitful(jnp.ones(3), meters))
+    assert isinstance(out, Unitful)
+
+
+def test_register_rules_is_deprecated():
+    class Fresh(HiValue):
+        pass
+
+    with pytest.warns(DeprecationWarning, match="quax.register"):
+        register_rules(Fresh, {lax.neg_p: lambda q: q})

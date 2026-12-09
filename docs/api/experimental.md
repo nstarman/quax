@@ -33,5 +33,7 @@ it from here means never spelling either name.
             - __init__
             - aval
             - materialise
+            - unwrap_operands
+            - wrap_result
 
 ::: quax.experimental.hijax.register_rules

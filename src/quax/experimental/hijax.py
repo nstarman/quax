@@ -9,8 +9,9 @@ type lives and where a cotangent can carry different metadata than its primal.
 
 This module removes the boilerplate of that arrangement.
 [`HiValue`][quax.experimental.hijax.HiValue] is the wrapper, and
-[`register_rules`][quax.experimental.hijax.register_rules] wires `lax`
-primitives to hijax functions. It also re-exports the hijax names it resolves,
+`quax.register(primitive, unwrap=YourValue)` wires a `lax` primitive to a hijax
+function. ([`register_rules`][quax.experimental.hijax.register_rules] is the
+older, deprecated spelling.) It also re-exports the hijax names it resolves,
 so that a rename upstream is absorbed here rather than in your code.
 
 !!! warning
@@ -32,6 +33,7 @@ __all__ = (
 )
 
 import inspect
+import warnings
 from collections.abc import Callable, Mapping
 from typing import Any, Final
 
@@ -39,10 +41,9 @@ import equinox as eqx
 import jax
 import jax._src.core as jax_core
 import jax.extend.core as jexc
-from jaxtyping import ArrayLike
 
 from .._compat import hi_aval, JAX_VERSION
-from .._dispatch import register
+from .._dispatch import _register_leaf_type, register
 from .._values import ArrayValue
 
 
@@ -131,7 +132,7 @@ class HiValue(ArrayValue):
     """A `quax.ArrayValue` whose single pytree leaf is a hijax value.
 
     Subclass this, then wire up primitives with
-    [`register_rules`][quax.experimental.hijax.register_rules]. The subclass
+    `quax.register(primitive, unwrap=Subclass)`. The subclass
     normally adds a friendlier `__init__` and some read-only properties, and
     nothing else:
 
@@ -160,6 +161,43 @@ class HiValue(ArrayValue):
 
     leaf: Any
     """The hijax value, or -- under a trace -- a tracer of its hi type."""
+
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        # A subclass that annotates `leaf` with its hijax value class lets
+        # `quax.register` recognise rules written against that class.
+        ann = cls.__dict__.get("__annotations__", {}).get("leaf")
+        if isinstance(ann, str):
+            try:
+                import typing
+
+                ann = typing.get_type_hints(cls).get("leaf")
+            except Exception:
+                ann = None
+        if isinstance(ann, type) and ann is not object:
+            _register_leaf_type(ann, cls)
+
+    @classmethod
+    def unwrap_operands(cls, args: tuple[Any, ...], /) -> list[Any]:
+        """The operands an unwrapped rule receives: each `cls`'s leaf.
+
+        Plain arrays pass through unchanged. Override to lift them into the
+        hijax type instead (dwax promotes a float array to a double-word leaf
+        and broadcasts every operand to one shape).
+        """
+        return [a.leaf if isinstance(a, cls) else a for a in args]
+
+    @classmethod
+    def wrap_result(cls, args: tuple[Any, ...], out: Any, /) -> Any:
+        """Wrap an unwrapped rule's result back up, if it is a hi value.
+
+        A comparison legitimately returns plain booleans, so anything that is
+        not a hi value is returned as-is. Otherwise the first `cls` operand is
+        reused as a template, keeping its other fields.
+        """
+        if hi_aval(out) is None:
+            return out
+        return _rewrap(cls, args, out)
 
     def __init__(self, leaf: Any, /) -> None:
         """**Arguments:**
@@ -232,33 +270,14 @@ def register_rules(
     rules: Mapping[jexc.Primitive, Callable[..., Any]],
     /,
 ) -> None:
-    """Wire `lax` primitives to hijax functions for a `HiValue` subclass.
+    """Deprecated: use `quax.register(primitive, unwrap=cls)(function)`.
 
-    Each `{primitive: function}` entry generates the Quax dispatch rules for
-    that primitive: one per combination of `cls` and plain-array operands, since
-    a binary primitive can be reached with your type on either side or both.
-    Each generated rule unwraps the leaves, applies `function`, and wraps a
-    hijax result back up in `cls`.
-
-    The number of operands is read from `function`'s positional parameters, and
-    the primitive's own parameters are forwarded to whichever keyword-only
-    arguments `function` declares. Where the two do not line up -- because the
-    hijax function takes them positionally, or names them differently -- adapt
-    with a small lambda.
-
-    !!! Example
-
-        ```python
-        register_rules(
-            Unitful,
-            {
-                lax.mul_p: hi.mul,  # (x, y), no params
-                lax.add_p: hi.add,
-                lax.integer_pow_p: lambda q, *, y, **kw: hi.int_pow(q, y),
-                lax.reduce_sum_p: lambda q, *, axes, **kw: hi.sum(q, axes),
-            },
-        )
-        ```
+    Equivalent to calling `quax.register(primitive, unwrap=cls)(function)` for
+    each `{primitive: function}` entry, and kept as a thin shim for one release.
+    The unified [`quax.register`][] reads the operand count from `function`'s
+    positional parameters without defaults (a `*args` function is refused),
+    passes only the primitive parameters `function` names, and wraps each hijax
+    result of a multiple-results primitive.
 
     **Arguments:**
 
@@ -266,72 +285,13 @@ def register_rules(
         register against.
     - `rules`: a mapping from `jax.extend.core.Primitive` to the hijax function
         implementing it.
-
-    **Returns:**
-
-    Nothing; the rules are registered as a side effect, exactly as
-    [`quax.register`][] does.
-
-    **Raises:**
-
-    `NotImplementedError` for a primitive with multiple results, which this
-    helper cannot wrap. Write the rule by hand with `quax.register`.
     """
-    for primitive, fn in rules.items():
-        if primitive.multiple_results:
-            msg = (
-                f"`register_rules` cannot wrap {primitive}, which has multiple "
-                "results. Register a rule for it directly with `quax.register`."
-            )
-            raise NotImplementedError(msg)
-        arity = _arity(fn)
-        if arity == 0:
-            msg = (
-                f"cannot infer the number of operands of the rule for {primitive}: "
-                f"{fn!r} takes no positional parameters. Wrap it in a lambda that "
-                "names them, e.g. `lambda x, y, **kw: fn(x, y)`."
-            )
-            raise ValueError(msg)
-        # Every combination with at least one `cls` operand; a rule with none
-        # would claim primitives that have nothing to do with this type.
-        for mask in range(1, 2**arity):
-            types = [cls if (mask >> i) & 1 else ArrayLike for i in range(arity)]
-            _register_one(cls, primitive, fn, types)
-
-
-def _register_one(
-    cls: type[HiValue],
-    primitive: jexc.Primitive,
-    fn: Callable[..., Any],
-    types: list[Any],
-    /,
-) -> None:
-    """Register one generated rule, for one combination of operand types."""
-    forwarded = _forwarded_params(fn)
-
-    def rule(*args: Any, **params: Any) -> Any:
-        leaves = [a.leaf if isinstance(a, cls) else a for a in args]
-        if forwarded is not None:
-            params = {k: v for k, v in params.items() if k in forwarded}
-        out = fn(*leaves, **params)
-        # A rule may legitimately return something that is not a hi value --
-        # a comparison returns plain booleans -- so only re-wrap when the hijax
-        # layer handed a hi value back.
-        if hi_aval(out) is None:
-            return out
-        return _rewrap(cls, args, out)
-
-    # Named after the primitive and the types it dispatches on, because plum's
-    # ambiguity errors, tracebacks and profiles all show this name.
-    operands = "_".join(
-        "arraylike" if t is ArrayLike else t.__name__.lower() for t in types
+    warnings.warn(
+        "`register_rules(cls, {prim: fn})` is deprecated; use "
+        "`quax.register(prim, unwrap=cls)(fn)`, or annotate fn's operands with "
+        "the leaf type `cls` declares and use `quax.register(prim)(fn)`.",
+        DeprecationWarning,
+        stacklevel=2,
     )
-    rule.__name__ = rule.__qualname__ = f"{primitive.name}_{operands}"
-    # plum dispatches on the signature, so give the generated function one.
-    parameters = [
-        inspect.Parameter(f"x{i}", inspect.Parameter.POSITIONAL_ONLY, annotation=t)
-        for i, t in enumerate(types)
-    ]
-    parameters.append(inspect.Parameter("params", inspect.Parameter.VAR_KEYWORD))
-    rule.__signature__ = inspect.Signature(parameters)  # type: ignore[attr-defined]
-    register(primitive)(rule)
+    for primitive, fn in rules.items():
+        register(primitive, unwrap=cls)(fn)

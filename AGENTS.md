@@ -25,7 +25,7 @@ uv run prek run --all-files     # lint + format (ruff, pyright, taplo)
 | [_trace.py](src/quax/_trace.py) | `_QuaxTrace`/`_QuaxTracer`; the interpreter that dispatches via plum |
 | [_module.py](src/quax/_module.py) | `_FastModuleMeta`; skips equinox per-instance validation on hot paths |
 | [_compat.py](src/quax/_compat.py) | Version flags (`JAX_GE_0_9_2`, etc.) for JAX API differences, and `hi_aval` for recognising a hijax value |
-| [experimental/hijax.py](src/quax/experimental/hijax.py) | `HiValue` + `register_rules`: build a `quax.Value` around a `jax.experimental.hijax` type. Resolves the hijax names, which get renamed upstream |
+| [experimental/hijax.py](src/quax/experimental/hijax.py) | `HiValue` (plus the deprecated `register_rules` shim): build a `quax.Value` around a `jax.experimental.hijax` type. Resolves the hijax names, which get renamed upstream |
 
 ## Using and extending quax
 

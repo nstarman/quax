@@ -19,7 +19,7 @@ never need that, you can stop after step 3 and use no Quax at all.
 
 | | JAX hijax (`jax.experimental.hijax`) | Quax (`quax.experimental.hijax`) |
 |---|---|---|
-| Defines | a *type* (`HiType`), its *primitives* (`HiPrim`), and the derivative, batching and lowering rules | a *value* that holds one hijax value (`HiValue`) and the map from `lax` primitives to your hijax functions (`register_rules`) |
+| Defines | a *type* (`HiType`), its *primitives* (`HiPrim`), and the derivative, batching and lowering rules | a *value* that holds one hijax value (`HiValue`) and the map from `lax` primitives to your hijax functions (`quax.register(..., unwrap=...)`) |
 | You write | the type, one `HiPrim` per operation | a few lines of constructor, and one dictionary |
 | JAX calls it for | `jit`, `grad`, `jvp`, `vmap`, `scan` | `quaxify`, and so unmodified `jnp`/`lax` code |
 | Stable? | No: renamed in most releases | No: follows JAX, and absorbs the renames |
@@ -52,7 +52,7 @@ from quax.experimental.hijax import HiPrim, MappingSpec
 
 # --- Quax: the wrapper and the rule registration ------------------------------
 import quax
-from quax.experimental.hijax import HiValue, register_rules
+from quax.experimental.hijax import HiValue
 ```
 
 ## Step 1 (JAX): the value
@@ -280,8 +280,9 @@ Quax's contribution is two things, both small. [`HiValue`][quax.experimental.hij
 is a `quax.Value` that holds one hijax value as its single leaf. Give it a
 friendly constructor, and take care not to wrap twice: a hijax tracer already
 passes `equinox.is_array_like`, so test for your own hijax *type* instead.
-[`register_rules`][quax.experimental.hijax.register_rules] then maps a `lax`
-primitive to the hijax function that implements it.
+[`quax.register`][] with `unwrap=TaggedArray` then maps a `lax` primitive to the
+hijax function that implements it: the rule receives the leaves, and a hijax
+result is wrapped back up.
 
 ```python
 class TaggedArray(HiValue):
@@ -291,7 +292,7 @@ class TaggedArray(HiValue):
         self.leaf = array if is_tagged else wrap(array, tag)
 
 
-register_rules(TaggedArray, {lax.add_p: add})
+quax.register(lax.add_p, unwrap=TaggedArray)(add)
 ```
 
 Now unmodified code runs on it. `quaxify` is Quax; the jaxpr it prints is
@@ -310,7 +311,7 @@ print(y.leaf)  # Tagged(array=Array([0., 2., 4.], dtype=float32), tag='demo')
 
 Only `add_p` has a rule, so any other operation (`a * a`, `jnp.sum(a)`) raises
 `Refusing to materialise TaggedArray`. That is deliberate: falling back to a plain
-array would silently drop the `tag`. Add a primitive and a `register_rules` entry
+array would silently drop the `tag`. Add a primitive and a `quax.register(..., unwrap=TaggedArray)`
 for each operation you need.
 
 Autodiff and `vmap` are JAX's, driven by the rules you wrote in step 3. Put
@@ -346,7 +347,9 @@ Mostly JAX's:
 
 Quax's:
 
-- `register_rules` forwards a primitive's parameters only to keyword-only
-  arguments of your function. Adapt with a lambda when they do not line up.
+- `quax.register` passes a rule only the primitive parameters it names (or all
+  of them, with `**kwargs`). Adapt with a lambda when they do not line up.
+- An unwrapped rule's operands are its positional parameters without defaults,
+  so a `*args` function is refused; name the operands in a lambda.
 - `grad` inside `quaxify` cannot see your hijax type, only the plain array type
   that `HiValue` reports, so it cannot use a different cotangent type.
