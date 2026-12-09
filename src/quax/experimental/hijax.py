@@ -32,7 +32,6 @@ __all__ = (
     "register_rules",
 )
 
-import sys
 import warnings
 from collections.abc import Callable, Mapping
 from typing import Any, Final
@@ -43,7 +42,7 @@ import jax._src.core as jax_core
 import jax.extend.core as jexc
 
 from .._compat import hi_aval, JAX_VERSION
-from .._dispatch import _register_leaf_type, register
+from .._dispatch import register
 from .._values import ArrayValue
 
 
@@ -128,40 +127,6 @@ if _MISSING:  # pragma: no cover -- needs an old JAX to reach
 # ---------------------------------------------------------------------------
 
 
-def _leaf_annotation(cls: type, /) -> Any:
-    """The type `cls` itself declares for `leaf`, or `None`.
-
-    Reads only that one annotation, so an unresolvable annotation on another
-    field does not hide it. From Python 3.14 (PEP 649) class annotations are
-    evaluated lazily and are not in the class `__dict__`.
-    """
-    if sys.version_info >= (3, 14):
-        import annotationlib  # pyright: ignore[reportMissingImports]
-
-        anns = annotationlib.get_annotations(
-            cls, format=annotationlib.Format.FORWARDREF
-        )
-    else:
-        anns = cls.__dict__.get("__annotations__", {})
-    if "leaf" not in anns:
-        return None
-    ann = anns["leaf"]
-    source = ann if isinstance(ann, str) else getattr(ann, "__forward_arg__", None)
-    if isinstance(source, str):  # a string or a forward reference
-        module = sys.modules.get(cls.__module__)
-        try:
-            ann = eval(source, vars(module) if module else {}, dict(vars(cls)))  # noqa: S307
-        except Exception:
-            warnings.warn(
-                f"cannot resolve `{cls.__name__}.leaf: {source}`, so "
-                "`quax.register` will not infer `unwrap=` from it. Pass "
-                f"`unwrap={cls.__name__}` explicitly.",
-                stacklevel=3,
-            )
-            return None
-    return ann
-
-
 class HiValue(ArrayValue):
     """A `quax.ArrayValue` whose single pytree leaf is a hijax value.
 
@@ -195,14 +160,6 @@ class HiValue(ArrayValue):
 
     leaf: Any
     """The hijax value, or -- under a trace -- a tracer of its hi type."""
-
-    def __init_subclass__(cls, **kwargs: Any) -> None:
-        super().__init_subclass__(**kwargs)
-        # A subclass that annotates `leaf` with its hijax value class lets
-        # `quax.register` recognise rules written against that class.
-        ann = _leaf_annotation(cls)
-        if ann is not None:
-            _register_leaf_type(ann, cls)
 
     @classmethod
     def unwrap_operands(cls, args: tuple[Any, ...], /) -> list[Any]:
@@ -278,10 +235,10 @@ def register_rules(
 
     Equivalent to calling `quax.register(primitive, unwrap=cls)(function)` for
     each `{primitive: function}` entry, and kept as a thin shim for one release.
-    The unified [`quax.register`][] reads the operand count from `function`'s
-    positional parameters without defaults (a `*args` function is refused),
-    passes only the primitive parameters `function` names, and wraps each hijax
-    result of a multiple-results primitive.
+    [`quax.register`][] reads the operand count from `function`'s positional
+    parameters without defaults (a `*args` function is refused), passes only
+    the primitive parameters `function` names, and wraps each hijax result of a
+    multiple-results primitive.
 
     **Arguments:**
 
@@ -292,8 +249,7 @@ def register_rules(
     """
     warnings.warn(
         "`register_rules(cls, {prim: fn})` is deprecated; use "
-        "`quax.register(prim, unwrap=cls)(fn)`, or annotate fn's operands with "
-        "the leaf type `cls` declares and use `quax.register(prim)(fn)`.",
+        "`quax.register(prim, unwrap=cls)(fn)`.",
         DeprecationWarning,
         stacklevel=2,
     )

@@ -194,8 +194,7 @@ def test_a_result_keeps_the_other_fields_of_its_operand():
     assert jax.typeof(out.leaf).units == ((meters, 2),)
 
 
-def test_a_leaf_annotation_infers_unwrap():
-    """`Unitful` declares `leaf: UnitfulArray`, so a rule on it unwraps `Unitful`."""
+def test_the_example_registers_reduce_sum_on_unitful():
     from quax.examples.hijax import Unitful
 
     types = {
@@ -214,21 +213,6 @@ def test_register_rules_is_deprecated():
 
     with pytest.warns(DeprecationWarning, match="quax.register"):
         register_rules(Fresh, {lax.neg_p: lambda q: q})
-
-
-def test_only_the_leaf_annotation_is_read():
-    """An unresolvable annotation on another field must not hide `leaf`."""
-    from quax._dispatch import _leaf_owners
-
-    class Leafy:
-        pass
-
-    class WithOther(HiValue):
-        leaf: Leafy
-        meta: "NotDefinedAnywhere"  # noqa: F821  # type: ignore[name-defined]
-
-    assert _leaf_owners.get(Leafy) == [WithOther]
-    del _leaf_owners[Leafy]
 
 
 def test_reloading_the_example_does_not_raise():

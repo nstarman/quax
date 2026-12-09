@@ -49,10 +49,6 @@ class Unitful(HiValue):
         integer exponent -- e.g. `{meters: 1, seconds: -2}` for an acceleration.
     """
 
-    leaf: UnitfulArray
-    """The hijax value. Declaring its type lets `quax.register` recognise
-    rules written against `UnitfulArray` and unwrap `Unitful` operands."""
-
     def __init__(self, array: Any, units: UnitsLike = (), /) -> None:
         # A hi value is held as-is; anything else is an array to attach units
         # to. The `isinstance` is true for a tracer of a unitful array as well
@@ -109,21 +105,14 @@ none of this, because `vmap` then sees plain arrays.
 # a hijax result back up; `quax.register` generates the mixed `Unitful`/array
 # operand combinations. All the unit algebra, and every autodiff and batching
 # rule, lives in the hijax layer, which is the point: that is where JAX can act
-# on it. A rule annotated with the leaf type, like `sum_unitfularray` below,
-# needs no `unwrap=`. `hi.sum` itself takes `axes` positionally, so it is wrapped
-# to receive the primitive's `axes` keyword.
+# on it. Each lambda adapts a primitive's keyword parameters to the hijax
+# function's positional ones.
 quax.register(lax.mul_p, unwrap=Unitful)(hi.mul)
 quax.register(lax.add_p, unwrap=Unitful)(hi.add)
-quax.register(lax.integer_pow_p, unwrap=Unitful)(lambda q, *, y, **kw: hi.int_pow(q, y))
-
-
-@quax.register(lax.reduce_sum_p)
-def sum_unitfularray(q: UnitfulArray, /, *, axes: tuple[int, ...]) -> UnitfulArray:
-    return hi.sum(q, axes)
-
-
-@quax.register(lax.broadcast_in_dim_p)
-def broadcast_in_dim_unitfularray(
-    q: UnitfulArray, /, *, shape: tuple[int, ...], broadcast_dimensions: Any
-) -> UnitfulArray:
-    return hi.broadcast_in_dim(q, shape, broadcast_dimensions)
+quax.register(lax.integer_pow_p, unwrap=Unitful)(lambda q, *, y: hi.int_pow(q, y))
+quax.register(lax.reduce_sum_p, unwrap=Unitful)(lambda q, *, axes: hi.sum(q, axes))
+quax.register(lax.broadcast_in_dim_p, unwrap=Unitful)(
+    lambda q, *, shape, broadcast_dimensions: hi.broadcast_in_dim(
+        q, shape, broadcast_dimensions
+    )
+)

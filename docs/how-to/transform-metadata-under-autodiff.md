@@ -83,9 +83,7 @@ gets wrapped twice. Test for your own hi value class instead.
 
 **Map the primitives.** Register each hijax function with
 `quax.register(primitive, unwrap=YourValue)`; it generates the dispatch rules,
-including the mixed operand combinations a binary primitive needs. Declaring
-`leaf: YourHiValueClass` on the `HiValue` subclass lets you drop `unwrap=` for
-a function whose operands are annotated with that class. Where a primitive's
+including the mixed operand combinations a binary primitive needs. Where a primitive's
 parameters do not line up with the hijax function's arguments, adapt with a
 lambda, as the negation entry above does.
 

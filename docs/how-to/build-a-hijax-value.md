@@ -20,7 +20,7 @@ never need that, you can stop after step 3 and use no Quax at all.
 | | JAX hijax (`jax.experimental.hijax`) | Quax (`quax.experimental.hijax`) |
 |---|---|---|
 | Defines | a *type* (`HiType`), its *primitives* (`HiPrim`), and the derivative, batching and lowering rules | a *value* that holds one hijax value (`HiValue`) and the map from `lax` primitives to your hijax functions (`quax.register(..., unwrap=...)`) |
-| You write | the type, one `HiPrim` per operation | a few lines of constructor, and one dictionary |
+| You write | the type, one `HiPrim` per operation | a few lines of constructor, and one `quax.register` call per primitive |
 | JAX calls it for | `jit`, `grad`, `jvp`, `vmap`, `scan` | `quaxify`, and so unmodified `jnp`/`lax` code |
 | Stable? | No: renamed in most releases | No: follows JAX, and absorbs the renames |
 
