@@ -130,12 +130,14 @@ def test_generated_rules_are_named_after_the_primitive_and_operands():
     assert "mul_arraylike_tagged" in names
 
 
-def test_a_multiple_results_primitive_wraps_each_result():
-    """Unified `register`: each hi result of a multi-result primitive is wrapped."""
+def test_register_rules_still_refuses_a_multiple_results_primitive():
+    """The deprecated shim keeps its old behaviour; `register` wraps each result."""
     import jax.extend.core as jexc
 
     primitive = jexc.Primitive("test_multi")
     primitive.multiple_results = True
+    with pytest.raises(NotImplementedError, match="multiple results"):
+        register_rules(Tagged, {primitive: lambda q: q})
     quax.register(primitive, unwrap=Tagged)(lambda q: [q, q])
 
     (method,) = quax._dispatch._rules[primitive].methods
@@ -162,10 +164,8 @@ def test_a_rule_with_no_positional_parameters_is_refused():
     class Anon(HiValue):
         pass
 
-    with pytest.raises(TypeError, match="takes `\\*args`"):
-        register_rules(Anon, {lax.neg_p: lambda *a, **k: a[0]})
     with pytest.raises(ValueError, match="takes no positional parameters"):
-        register_rules(Anon, {lax.neg_p: lambda **k: 0})
+        register_rules(Anon, {lax.neg_p: lambda *a, **k: a[0]})
 
 
 class Labelled(HiValue):
@@ -222,3 +222,22 @@ def test_reloading_the_example_does_not_raise():
 
     code = "import importlib, quax.examples.hijax._core as core; importlib.reload(core)"
     subprocess.run([sys.executable, "-c", code], check=True)
+
+
+def test_register_rules_keeps_dropping_unnamed_params():
+    """Old behaviour: every param a rule does not name keyword-only is dropped."""
+    import jax.extend.core as jexc
+
+    primitive = jexc.Primitive("test_shim_params")
+
+    class Shim(HiValue):
+        pass
+
+    register_rules(Shim, {primitive: lambda q: q})
+    (method,) = [
+        m
+        for m in quax._dispatch._rules[primitive].methods
+        if tuple(m.signature.types) == (Shim,)
+    ]
+    x = Shim(hi.wrap(jnp.ones(2), meters))
+    assert isinstance(method.implementation(x, out_sharding=object()), Shim)

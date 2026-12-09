@@ -2,8 +2,10 @@
 
 __all__ = ("register",)
 
+import functools
 import inspect
 import itertools
+import typing
 from collections.abc import Callable, Sequence
 from typing import Any, cast, TypeAlias
 
@@ -197,6 +199,8 @@ def _filter(
     name = getattr(fn, "__name__", repr(fn))
 
     def keep(params: dict[str, Any], /) -> dict[str, Any]:
+        if not params:
+            return params
         extra = params.keys() - named
         if not extra:
             return params
@@ -235,8 +239,10 @@ def _filtering(
     Plum dispatches on the wrapper exactly as on `fn`. For a function,
     `inspect.signature` follows `__wrapped__` to it and the annotations dict is
     its own, so plum resolving a forward reference (lazily, from `fn`'s module)
-    updates both. Anything else (a `functools.partial`, a callable object) gets
-    its signature copied into fresh attributes, so nothing of `fn`'s is mutated.
+    updates both. Anything else (a `functools.partial`, a callable object) is
+    given its signature with annotations resolved here, in fresh attributes so
+    nothing of `fn`'s is mutated; if they cannot be resolved yet, `fn` itself is
+    registered, unfiltered, as before.
     """
 
     def rule(*args: Any, **params: Any) -> Any:
@@ -247,17 +253,28 @@ def _filtering(
             setattr(rule, attr, getattr(fn, attr))
         rule.__annotations__ = fn.__annotations__
         rule.__wrapped__ = fn  # type: ignore[attr-defined]
-    else:
-        sig = inspect.signature(fn)
-        rule.__signature__ = sig  # type: ignore[attr-defined]
-        rule.__annotations__ = {
-            p.name: p.annotation
+        return rule
+    target = fn.func if isinstance(fn, functools.partial) else type(fn).__call__
+    try:
+        hints = typing.get_type_hints(target)
+    except Exception:  # a forward reference, or not introspectable
+        return fn
+    sig = inspect.signature(fn)
+    sig = sig.replace(
+        parameters=[
+            p.replace(annotation=hints.get(p.name, p.annotation))
             for p in sig.parameters.values()
-            if p.annotation is not p.empty
-        }
-        name = getattr(fn, "__name__", type(fn).__name__)
-        rule.__name__ = rule.__qualname__ = name
-        rule.__module__ = getattr(fn, "__module__", None) or rule.__module__
+        ]
+    )
+    rule.__signature__ = sig  # type: ignore[attr-defined]
+    rule.__annotations__ = {
+        p.name: p.annotation
+        for p in sig.parameters.values()
+        if p.annotation is not p.empty
+    }
+    name = getattr(fn, "__name__", None) or getattr(target, "__name__", "rule")
+    rule.__name__ = rule.__qualname__ = name
+    rule.__module__ = getattr(target, "__module__", None) or rule.__module__
     return rule
 
 

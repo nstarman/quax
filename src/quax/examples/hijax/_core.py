@@ -110,9 +110,12 @@ none of this, because `vmap` then sees plain arrays.
 quax.register(lax.mul_p, unwrap=Unitful)(hi.mul)
 quax.register(lax.add_p, unwrap=Unitful)(hi.add)
 quax.register(lax.integer_pow_p, unwrap=Unitful)(lambda q, *, y: hi.int_pow(q, y))
-quax.register(lax.reduce_sum_p, unwrap=Unitful)(lambda q, *, axes: hi.sum(q, axes))
+# `**kw` absorbs the sharding params, which do not affect units.
+quax.register(lax.reduce_sum_p, unwrap=Unitful)(
+    lambda q, *, axes, **kw: hi.sum(q, axes)
+)
 quax.register(lax.broadcast_in_dim_p, unwrap=Unitful)(
-    lambda q, *, shape, broadcast_dimensions: hi.broadcast_in_dim(
+    lambda q, *, shape, broadcast_dimensions, **kw: hi.broadcast_in_dim(
         q, shape, broadcast_dimensions
     )
 )

@@ -288,3 +288,26 @@ def test_generated_unwrap_rules_are_named_after_the_primitive():
     )
     (method,) = quax._dispatch._rules[primitive].methods
     assert method.implementation.__name__ == "test_named_prim__unwrapping"
+
+
+def test_a_partial_rule_in_a_future_annotations_module(tmp_path, monkeypatch):
+    module = tmp_path / "partial_mod.py"
+    module.write_text(
+        "from __future__ import annotations\n"
+        "import functools\n"
+        "import equinox as eqx, jax, jax.numpy as jnp, quax\n"
+        "from jax import lax\n"
+        "class P(quax.ArrayValue):\n"
+        "    array: jax.Array = eqx.field(converter=jnp.asarray)\n"
+        "    def materialise(self): return self.array\n"
+        "    def aval(self):\n"
+        "        return jax.core.ShapedArray(self.array.shape, self.array.dtype)\n"
+        "def impl(tag: str, x: P, y: P) -> P:\n"
+        "    return P(x.array - y.array)\n"
+        "quax.register(lax.sub_p)(functools.partial(impl, 't'))\n"
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    import partial_mod  # type: ignore[import-not-found]
+
+    out = quax.quaxify(lambda a, b: a - b)(partial_mod.P(3.0), partial_mod.P(1.0))
+    assert float(out.array) == 2.0
