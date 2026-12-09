@@ -96,10 +96,25 @@ def register(
 
     def _register(rule: CT, /) -> CT:
         for generated in _expand_rule(primitive, rule, unwrap):
+            if getattr(generated, "_quax_expanded", False) and _has_signature(
+                primitive, generated
+            ):
+                # A union's copy never replaces a rule registered for that exact
+                # signature: the more specific rule keeps winning.
+                continue
             _register_raw(primitive, generated, precedence)
         return rule
 
     return _register
+
+
+def _has_signature(primitive: jexc.Primitive, rule: Any, /) -> bool:
+    """Whether `primitive` already has a method with `rule`'s signature."""
+    existing = _rules.get(primitive)
+    if existing is None:
+        return False
+    signature = plum.Signature.from_callable(rule)
+    return any(m.signature == signature for m in existing.methods)
 
 
 def _register_raw(primitive: jexc.Primitive, rule: Any, precedence: int, /) -> None:
@@ -181,7 +196,8 @@ def _wrap_if_array(x: Any, /) -> Value:
 # Leaf types declared by `Value` classes that hold a single inner value (today:
 # `HiValue` subclasses declaring `leaf: SomeHiType`). An annotation naming one
 # of these makes `register` unwrap that class's operands.
-_leaf_owners: dict[type, type] = {}
+_leaf_owners: dict[type, list[type]] = {}
+"""Leaf type -> the `Value` classes declaring it, without their subclasses."""
 
 
 def _register_leaf_type(leaf_type: Any, owner: type, /) -> None:
@@ -190,8 +206,10 @@ def _register_leaf_type(leaf_type: Any, owner: type, /) -> None:
     Only a dedicated leaf class is recorded: `Any`, builtins, arrays and quax
     values are ignored, since claiming one would turn unrelated rules into
     unwrapped ones. A subclass re-declaring its base's leaf type leaves the base
-    as the owner (an unwrapped rule for the base also covers the subclass); two
-    unrelated classes claiming one leaf type is an error.
+    as the owner (an unwrapped rule for the base also covers the subclass), and
+    a class redefined under the same name (a module reload) replaces the old
+    one. Two unrelated classes may declare one leaf type; only inferring
+    `unwrap=` from it is then an error.
     """
     if (
         leaf_type is Any
@@ -200,23 +218,59 @@ def _register_leaf_type(leaf_type: Any, owner: type, /) -> None:
         or issubclass(leaf_type, (jax.Array, Value))
     ):
         return
-    existing = _leaf_owners.get(leaf_type)
-    if existing is None or issubclass(existing, owner):
-        _leaf_owners[leaf_type] = owner
-    elif not issubclass(owner, existing):
+    key = (owner.__module__, owner.__qualname__)
+    claims = [
+        c
+        for c in _leaf_owners.get(leaf_type, [])
+        if (c.__module__, c.__qualname__) != key
+    ]
+    if not any(issubclass(owner, c) for c in claims):
+        claims = [c for c in claims if not issubclass(c, owner)] + [owner]
+    _leaf_owners[leaf_type] = claims
+    _warn_about_rules_on(leaf_type, owner)
+
+
+def _warn_about_rules_on(leaf_type: type, owner: type, /) -> None:
+    """Warn about rules registered on `leaf_type` before `owner` declared it.
+
+    Those were registered as rules dispatching on `leaf_type` itself, which
+    never appears as an operand, so they can never match.
+    """
+    import warnings
+
+    for primitive, function in _rules.items():
+        for method in function.methods:
+            if leaf_type in method.signature.types:
+                warnings.warn(
+                    f"rule {method.implementation.__name__} for {primitive} was "
+                    f"registered on `{leaf_type.__name__}` before "
+                    f"{owner.__name__} declared it as its leaf type, so it will "
+                    f"never match. Register it after importing {owner.__name__}, "
+                    f"or pass `unwrap={owner.__name__}`.",
+                    stacklevel=4,
+                )
+
+
+def _leaf_owner(leaf_type: Any, /) -> "type | None":
+    """The one class an operand annotated `leaf_type` is unwrapped from."""
+    claims = _leaf_owners.get(leaf_type) if isinstance(leaf_type, type) else None
+    if not claims:
+        return None
+    if len(claims) > 1:
+        names = sorted(c.__name__ for c in claims)
         msg = (
-            f"{owner.__name__} and {existing.__name__} both declare "
-            f"`leaf: {leaf_type.__name__}`, so `quax.register` cannot tell which "
-            "one a rule annotated with it belongs to. Give one of them a leaf "
-            "type of its own, or pass `unwrap=` explicitly."
+            f"{' and '.join(names)} all declare `leaf: {leaf_type.__name__}`, so "
+            "`quax.register` cannot infer which one a rule annotated with it "
+            "belongs to. Pass `unwrap=` explicitly."
         )
         raise TypeError(msg)
+    return claims[0]
 
 
 def _owns(cls: type, leaf_type: Any, /) -> bool:
     """Whether an operand annotated `leaf_type` is unwrapped from `cls`."""
-    owner = _leaf_owners.get(leaf_type) if isinstance(leaf_type, type) else None
-    return owner is not None and issubclass(cls, owner)
+    claims = _leaf_owners.get(leaf_type, []) if isinstance(leaf_type, type) else []
+    return any(issubclass(cls, c) for c in claims)
 
 
 def _members(annotation: Any, /) -> list[Any]:
@@ -253,8 +307,20 @@ def _hints(fn: Callable[..., Any], /) -> "dict[str, Any] | None":
     """
     try:
         return typing.get_type_hints(fn)
-    except Exception:  # unresolvable string annotations, builtins
-        return None
+    except Exception:  # unresolvable string annotations, or not a function
+        if inspect.isfunction(fn) or inspect.ismethod(fn):
+            return None
+        # A `functools.partial` or callable object: read what the signature
+        # carries, as unannotated where it carries nothing.
+        try:
+            parameters = inspect.signature(fn).parameters.values()
+        except (TypeError, ValueError):
+            return {}
+        return {
+            p.name: p.annotation
+            for p in parameters
+            if p.annotation is not p.empty and not isinstance(p.annotation, str)
+        }
 
 
 def _forwarded_params(sig: inspect.Signature, /) -> "frozenset[str] | None":
@@ -273,10 +339,47 @@ def _forwarded_params(sig: inspect.Signature, /) -> "frozenset[str] | None":
     )
 
 
+def _positional_only_defaults(sig: inspect.Signature, /) -> frozenset[str]:
+    """Names of positional-only parameters with defaults.
+
+    A primitive param of the same name cannot reach such a parameter, and
+    dropping it silently would compute the wrong thing (`hi.sum(q, axes=None,
+    /)` would sum every axis), so that is an error at call time.
+    """
+    return frozenset(
+        p.name
+        for p in sig.parameters.values()
+        if p.kind is p.POSITIONAL_ONLY and p.default is not p.empty
+    )
+
+
+def _refuse_clash(
+    fn: Callable[..., Any], clashes: frozenset[str], params: dict[str, Any], /
+) -> None:
+    if names := clashes.intersection(params):
+        msg = (
+            f"primitive parameter(s) {sorted(names)} cannot be passed to "
+            f"{getattr(fn, '__name__', fn)!r}, where they are positional-only. "
+            "Wrap it, e.g. `lambda q, *, axes: fn(q, axes)`."
+        )
+        raise TypeError(msg)
+
+
 def _calling(
-    fn: Callable[..., Any], forwarded: "frozenset[str] | None", /
+    fn: Callable[..., Any],
+    forwarded: "frozenset[str] | None",
+    clashes: frozenset[str] = frozenset(),
+    /,
 ) -> Callable[..., Any]:
     """A fresh function calling `fn` with only the `forwarded` params."""
+    if clashes:
+
+        def rule(*args: Any, **params: Any) -> Any:
+            _refuse_clash(fn, clashes, params)
+            return fn(*args, **{k: v for k, v in params.items() if k in kept})
+
+        kept = forwarded or frozenset()
+        return rule
     if forwarded is None:
 
         def rule(*args: Any, **params: Any) -> Any:
@@ -300,6 +403,7 @@ def _unwrapping(
     fn: Callable[..., Any],
     cls: Any,
     forwarded: "frozenset[str] | None",
+    clashes: frozenset[str],
     /,
 ) -> Callable[..., Any]:
     """A fresh function unwrapping `cls` operands for `fn` and rewrapping."""
@@ -307,6 +411,8 @@ def _unwrapping(
     multiple = primitive.multiple_results
 
     def rule(*args: Any, **params: Any) -> Any:
+        if clashes:
+            _refuse_clash(fn, clashes, params)
         if forwarded is not None:
             params = {k: v for k, v in params.items() if k in forwarded}
         out = fn(*unwrap_operands(args), **params)
@@ -341,6 +447,7 @@ def _expand_rule(
         and p.default is p.empty
     ]
     forwarded = _forwarded_params(sig)
+    clashes = _positional_only_defaults(sig) if forwarded is not None else frozenset()
     hints = _hints(fn)
 
     def annotation(p: inspect.Parameter) -> Any:
@@ -349,10 +456,10 @@ def _expand_rule(
     # Infer `unwrap` from a leaf-type annotation.
     if unwrap is None and hints is not None:
         owners = {
-            _leaf_owners[m]
+            owner
             for p in operands
             for m in _members(annotation(p))
-            if isinstance(m, type) and m in _leaf_owners
+            if (owner := _leaf_owner(m)) is not None
         }
         if len(owners) > 1:
             msg = (
@@ -415,7 +522,9 @@ def _expand_rule(
         )
         raise TypeError(msg)
     return [
-        _annotated(_unwrapping(primitive, fn, unwrap, forwarded), primitive, c, fn)
+        _annotated(
+            _unwrapping(primitive, fn, unwrap, forwarded, clashes), primitive, c, fn
+        )
         for c in combos
     ]
 
@@ -431,34 +540,43 @@ def _expand_value_rule(
 ) -> list[Any]:
     """The plum methods for a rule written against `Value`s."""
     forwarded = _forwarded_params(sig)
-    if hints is None:
-        # Unresolvable yet (a forward reference): register `fn` itself, so plum
-        # resolves its annotations later from `fn`'s own module. Parameter
-        # filtering needs a wrapper, which could not resolve them.
-        return [fn]
-    if not variadic:
+    clashes = _positional_only_defaults(sig) if forwarded is not None else frozenset()
+    if hints is not None and not variadic:
         per_operand = [_grouped(hints.get(p.name, Any)) for p in operands]
         mixed = any(
             any(map(_is_value_cls, members)) and not all(map(_is_value_cls, members))
             for members in per_operand
         )
         if mixed:
-            return [
-                _annotated(_calling(fn, forwarded), primitive, combo, fn)
-                for combo in itertools.product(*per_operand)
-                if any(map(_is_value_cls, combo))
-            ]
+            generated = []
+            for combo in itertools.product(*per_operand):
+                if any(map(_is_value_cls, combo)):
+                    rule = _annotated(
+                        _calling(fn, forwarded, clashes), primitive, combo, fn
+                    )
+                    rule._quax_expanded = True  # type: ignore[attr-defined]
+                    generated.append(rule)
+            return generated
     if forwarded is None:
         return [fn]
-    # Same signature, so plum dispatches on the wrapper exactly as on `fn`.
-    rule = _calling(fn, forwarded)
-    rule.__signature__ = sig.replace(  # type: ignore[attr-defined]
-        parameters=[
-            p.replace(annotation=hints.get(p.name, p.annotation))
-            for p in sig.parameters.values()
-        ]
-    )
-    rule.__annotations__ = dict(hints)
+    # Same signature, so plum dispatches on the wrapper exactly as on `fn`. With
+    # unresolved annotations (a forward reference to a class defined later),
+    # keep them as written, with `fn`'s module, for plum to resolve on first
+    # dispatch.
+    rule = _calling(fn, forwarded, clashes)
+    if hints is None:
+        # No `__signature__`: `inspect.signature` follows `__wrapped__` to `fn`.
+        # Sharing `fn`'s annotations dict lets plum's lazy resolution (which
+        # rewrites the wrapper's annotations, from `fn`'s module) reach it too.
+        rule.__annotations__ = fn.__annotations__
+    else:
+        rule.__signature__ = sig.replace(  # type: ignore[attr-defined]
+            parameters=[
+                p.replace(annotation=hints.get(p.name, p.annotation))
+                for p in sig.parameters.values()
+            ]
+        )
+        rule.__annotations__ = dict(hints)
     for attr in ("__name__", "__qualname__", "__module__", "__doc__"):
         if hasattr(fn, attr):
             setattr(rule, attr, getattr(fn, attr))

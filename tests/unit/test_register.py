@@ -190,7 +190,7 @@ def test_generic_leaf_types_are_not_claimed():
         assert leaf not in _leaf_owners
 
 
-def test_two_unrelated_classes_cannot_claim_one_leaf_type():
+def test_two_unrelated_classes_make_inference_ambiguous():
     from quax._dispatch import _leaf_owners, _register_leaf_type
 
     class Leaf:
@@ -201,11 +201,122 @@ def test_two_unrelated_classes_cannot_claim_one_leaf_type():
 
     _register_leaf_type(Leaf, _Unwrapping)
     _register_leaf_type(Leaf, Sub)  # a subclass re-declaring keeps the base
-    assert _leaf_owners[Leaf] is _Unwrapping
+    assert _leaf_owners[Leaf] == [_Unwrapping]
 
     class Unrelated:
         pass
 
-    with pytest.raises(TypeError, match="both declare"):
-        _register_leaf_type(Leaf, Unrelated)
+    # Declaring is allowed (a downstream class may reuse a leaf type)...
+    _register_leaf_type(Leaf, Unrelated)
+
+    # ...but inferring `unwrap=` from it is ambiguous.
+    def ambiguous(q: Leaf) -> Any:
+        return q
+
+    with pytest.raises(TypeError, match="all declare"):
+        quax.register(_fresh("test_ambiguous"))(ambiguous)
+    # An explicit `unwrap=` still works.
+    quax.register(_fresh("test_explicit"), unwrap=_Unwrapping)(ambiguous)
     del _leaf_owners[Leaf]
+
+
+def test_a_union_copy_does_not_replace_a_specific_rule():
+    primitive = _fresh("test_specific")
+
+    @quax.register(primitive)
+    def specific_boxed_boxed(x: Boxed, y: Boxed) -> str:
+        return "specific"
+
+    @quax.register(primitive)
+    def general_boxed(x: Boxed | ArrayLike, y: Boxed) -> str:
+        return "general"
+
+    method, _ = quax._dispatch._rules[primitive].resolve_method(
+        (Boxed(1.0), Boxed(2.0))
+    )
+    assert method(Boxed(1.0), Boxed(2.0)) == "specific"
+
+
+def test_a_redeclared_class_replaces_its_old_self():
+    """A module reload defines the class again under the same name."""
+    from quax._dispatch import _leaf_owners, _register_leaf_type
+
+    class Leaf:
+        pass
+
+    def make() -> type:
+        class Owner(_Unwrapping):
+            pass
+
+        return Owner
+
+    first, second = make(), make()
+    _register_leaf_type(Leaf, first)
+    _register_leaf_type(Leaf, second)
+    assert _leaf_owners[Leaf] == [second]
+    del _leaf_owners[Leaf]
+
+
+def test_partials_and_callable_objects_can_be_unwrapped():
+    import functools
+
+    def scaled(x, *, k):
+        return x * k
+
+    class Callable_:
+        def __call__(self, x):
+            return x
+
+    quax.register(_fresh("test_partial"), unwrap=_Unwrapping)(
+        functools.partial(scaled, k=2)
+    )
+    quax.register(_fresh("test_callable"), unwrap=_Unwrapping)(Callable_())
+
+
+def test_a_positional_only_param_is_not_silently_dropped():
+    """`fn(q, axes=None, /)` must not sum every axis when given `axes=`."""
+    primitive = _fresh("test_posonly")
+    quax.register(primitive, unwrap=_Unwrapping)(lambda q, axes=None, /: q)
+
+    (method,) = quax._dispatch._rules[primitive].methods
+    with pytest.raises(TypeError, match="positional-only"):
+        method.implementation(_Unwrapping(1.0), axes=(0,))
+    # Other params are still dropped.
+    method.implementation(_Unwrapping(1.0), out_sharding=None)
+
+
+def test_a_rule_on_a_leaf_type_before_it_is_declared_warns():
+    from quax._dispatch import _leaf_owners, _register_leaf_type
+
+    class Leaf:
+        pass
+
+    def early(q: Leaf) -> Any:
+        return q
+
+    quax.register(_fresh("test_early"))(early)
+    with pytest.warns(UserWarning, match="never match"):
+        _register_leaf_type(Leaf, _Unwrapping)
+    del _leaf_owners[Leaf]
+
+
+def test_a_forward_reference_rule_still_gets_only_named_params(tmp_path, monkeypatch):
+    module = tmp_path / "fwd_params_mod.py"
+    module.write_text(
+        "import equinox as eqx, jax, jax.numpy as jnp, quax\n"
+        "from jax import lax\n"
+        "@quax.register(lax.mul_p)\n"
+        "def mul_later(x: 'Later2', y: 'Later2') -> 'Later2':\n"
+        "    return Later2(x.array * y.array)\n"
+        "class Later2(quax.ArrayValue):\n"
+        "    array: jax.Array = eqx.field(converter=jnp.asarray)\n"
+        "    def materialise(self): return self.array\n"
+        "    def aval(self):\n"
+        "        return jax.core.ShapedArray(self.array.shape, self.array.dtype)\n"
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    import fwd_params_mod  # type: ignore[import-not-found]
+
+    later = fwd_params_mod.Later2
+    out = quax.quaxify(lambda a, b: a * b)(later(2.0), later(3.0))
+    assert float(out.array) == 6.0

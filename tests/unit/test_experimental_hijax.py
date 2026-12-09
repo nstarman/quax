@@ -227,5 +227,13 @@ def test_only_the_leaf_annotation_is_read():
         leaf: Leafy
         meta: "NotDefinedAnywhere"  # noqa: F821  # type: ignore[name-defined]
 
-    assert _leaf_owners.get(Leafy) is WithOther
+    assert _leaf_owners.get(Leafy) == [WithOther]
     del _leaf_owners[Leafy]
+
+
+def test_reloading_the_example_does_not_raise():
+    import importlib
+
+    import quax.examples.hijax._core as core
+
+    importlib.reload(core)

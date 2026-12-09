@@ -109,7 +109,9 @@ none of this, because `vmap` then sees plain arrays.
 # a hijax result back up; `quax.register` generates the mixed `Unitful`/array
 # operand combinations. All the unit algebra, and every autodiff and batching
 # rule, lives in the hijax layer, which is the point: that is where JAX can act
-# on it. `hi.sum` is annotated `q: UnitfulArray`, so it needs no `unwrap`.
+# on it. A rule annotated with the leaf type, like `sum_unitfularray` below,
+# needs no `unwrap=`. `hi.sum` itself takes `axes` positionally, so it is wrapped
+# to receive the primitive's `axes` keyword.
 quax.register(lax.mul_p, unwrap=Unitful)(hi.mul)
 quax.register(lax.add_p, unwrap=Unitful)(hi.add)
 quax.register(lax.integer_pow_p, unwrap=Unitful)(lambda q, *, y, **kw: hi.int_pow(q, y))
