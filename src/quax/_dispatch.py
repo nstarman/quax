@@ -49,8 +49,8 @@ def register(
     (keyword-only or positional-or-keyword), or all of them if it takes
     `**kwargs`. Primitives pass parameters a rule rarely needs (`mul_p` passes
     `out_dtype`), and JAX adds new ones between releases, so a rule need not
-    accept them. A parameter that would land on a positional-only parameter with
-    a default is an error rather than being dropped.
+    accept them; an unnamed param is dropped only when it is `None` (a
+    primitive's "default" value), and is otherwise an error.
 
     !!! Example
 
@@ -76,7 +76,9 @@ def register(
         registered for every combination of `unwrap` and `ArrayLike` operands
         with at least one `unwrap`; the operands are the rule's positional
         parameters without defaults (so `*args` is refused), and their
-        annotations are not used for dispatch.
+        annotations are not used for dispatch. A hijax function that takes a
+        primitive param positionally (`int_pow(q, y)`) would look like a binary
+        rule: adapt it, e.g. `lambda q, *, y: int_pow(q, y)`.
 
     **Returns:**
 
@@ -168,8 +170,8 @@ def _wrap_if_array(x: Any, /) -> Value:
 # ---------------------------------------------------------------------------
 
 
-def _forwarded_params(sig: inspect.Signature, /) -> "frozenset[str] | None":
-    """Primitive params to pass to a rule; `None` means all of them."""
+def _named_params(sig: inspect.Signature, /) -> "frozenset[str] | None":
+    """Primitive params a rule can receive by name; `None` means any."""
     params = sig.parameters.values()
     if any(p.kind is p.VAR_KEYWORD for p in params):
         return None
@@ -178,37 +180,33 @@ def _forwarded_params(sig: inspect.Signature, /) -> "frozenset[str] | None":
     )
 
 
-def _positional_only_defaults(sig: inspect.Signature, /) -> frozenset[str]:
-    """Positional-only parameters with defaults, which a param cannot reach.
-
-    Dropping a primitive param of the same name would compute the wrong thing
-    (`hi.sum(q, axes=None, /)` would sum every axis), so it is an error instead.
-    """
-    return frozenset(
-        p.name
-        for p in sig.parameters.values()
-        if p.kind is p.POSITIONAL_ONLY and p.default is not p.empty
-    )
-
-
 def _filter(
     fn: Callable[..., Any], sig: inspect.Signature, /
 ) -> "Callable[[dict[str, Any]], dict[str, Any]] | None":
-    """How to filter params for `fn`; `None` when it takes them all."""
-    forwarded = _forwarded_params(sig)
-    if forwarded is None:
+    """How to filter params for `fn`; `None` when it takes them all.
+
+    A param the rule does not name is dropped only when it is `None`, a
+    primitive's "use the default" value (`out_dtype`, `out_sharding`,
+    `sharding`, `accuracy`, ...). Any other value could change the result, so
+    the rule must name it (or take `**kwargs`); otherwise it is an error, as it
+    was before params were filtered.
+    """
+    named = _named_params(sig)
+    if named is None:
         return None
-    clashes = _positional_only_defaults(sig)
+    name = getattr(fn, "__name__", repr(fn))
 
     def keep(params: dict[str, Any], /) -> dict[str, Any]:
-        if clashes and (names := clashes.intersection(params)):
+        extra = params.keys() - named
+        if not extra:
+            return params
+        if unused := sorted(k for k in extra if params[k] is not None):
             msg = (
-                f"primitive parameter(s) {sorted(names)} cannot be passed to "
-                f"{getattr(fn, '__name__', fn)!r}, where they are positional-only. "
-                "Wrap it, e.g. `lambda q, *, axes: fn(q, axes)`."
+                f"{name} does not accept the primitive parameter(s) {unused}. "
+                "Name them as keyword-only arguments, or take `**kwargs`."
             )
             raise TypeError(msg)
-        return {k: v for k, v in params.items() if k in forwarded}
+        return {k: v for k, v in params.items() if k in named}
 
     return keep
 
@@ -234,19 +232,32 @@ def _filtering(
 ) -> Callable[..., Any]:
     """`fn`, receiving only the params `keep` passes.
 
-    Plum dispatches on the wrapper exactly as on `fn`: `inspect.signature`
-    follows `__wrapped__` to `fn`, and the annotations dict is `fn`'s own, so
-    plum resolving a forward reference (lazily, from `fn`'s module) updates both.
+    Plum dispatches on the wrapper exactly as on `fn`. For a function,
+    `inspect.signature` follows `__wrapped__` to it and the annotations dict is
+    its own, so plum resolving a forward reference (lazily, from `fn`'s module)
+    updates both. Anything else (a `functools.partial`, a callable object) gets
+    its signature copied into fresh attributes, so nothing of `fn`'s is mutated.
     """
 
     def rule(*args: Any, **params: Any) -> Any:
         return fn(*args, **keep(params))
 
-    for attr in ("__name__", "__qualname__", "__module__", "__doc__"):
-        if hasattr(fn, attr):
+    if inspect.isfunction(fn):
+        for attr in ("__name__", "__qualname__", "__module__", "__doc__"):
             setattr(rule, attr, getattr(fn, attr))
-    rule.__annotations__ = getattr(fn, "__annotations__", {})
-    rule.__wrapped__ = fn  # type: ignore[attr-defined]
+        rule.__annotations__ = fn.__annotations__
+        rule.__wrapped__ = fn  # type: ignore[attr-defined]
+    else:
+        sig = inspect.signature(fn)
+        rule.__signature__ = sig  # type: ignore[attr-defined]
+        rule.__annotations__ = {
+            p.name: p.annotation
+            for p in sig.parameters.values()
+            if p.annotation is not p.empty
+        }
+        name = getattr(fn, "__name__", type(fn).__name__)
+        rule.__name__ = rule.__qualname__ = name
+        rule.__module__ = getattr(fn, "__module__", None) or rule.__module__
     return rule
 
 
@@ -284,9 +295,7 @@ def _unwrapped(
         raise ValueError(msg)
     unwrap_operands, wrap_result = cls.unwrap_operands, cls.wrap_result
     multiple = primitive.multiple_results
-    base = getattr(fn, "__name__", "rule")
-    if base in ("<lambda>", "_"):
-        base = primitive.name
+    base = primitive.name
 
     methods = []
     for types in itertools.product((cls, ArrayLike), repeat=arity):

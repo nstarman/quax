@@ -216,8 +216,9 @@ def test_register_rules_is_deprecated():
 
 
 def test_reloading_the_example_does_not_raise():
-    import importlib
+    """In a subprocess, so the reloaded classes do not leak into other tests."""
+    import subprocess
+    import sys
 
-    import quax.examples.hijax._core as core
-
-    importlib.reload(core)
+    code = "import importlib, quax.examples.hijax._core as core; importlib.reload(core)"
+    subprocess.run([sys.executable, "-c", code], check=True)

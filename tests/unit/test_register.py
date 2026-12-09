@@ -5,7 +5,6 @@ from typing import Any
 import equinox as eqx
 import jax
 import jax.extend.core as jexc
-import jax.lax as lax
 import jax.numpy as jnp
 import pytest
 from jaxtyping import ArrayLike
@@ -50,20 +49,6 @@ def test_an_unmixed_rule_is_registered_once():
     assert len(quax._dispatch._rules[primitive].methods) == 1
 
 
-def test_a_rule_receives_only_the_params_it_names():
-    """`mul_p` passes `out_dtype` (on newer JAX); a rule need not accept it."""
-    seen: list[dict[str, Any]] = []
-
-    @quax.register(lax.mul_p)
-    def mul_boxed_boxed(x: Boxed, y: Boxed) -> Boxed:
-        seen.append({})
-        return Boxed(x.array * y.array)
-
-    out = quax.quaxify(lambda a, b: a * b)(Boxed(2.0), Boxed(3.0))
-    assert float(out.array) == 6.0
-    assert seen
-
-
 def test_a_rule_with_kwargs_receives_every_param():
     primitive = _fresh("test_kwargs")
     got: dict[str, Any] = {}
@@ -88,7 +73,7 @@ def test_a_named_keyword_param_is_forwarded_and_others_dropped():
         return x
 
     (method,) = quax._dispatch._rules[primitive].methods
-    method.implementation(Boxed(1.0), a=1, b=2)
+    method.implementation(Boxed(1.0), a=1, b=None)
     assert got == {"a": 1}
 
 
@@ -182,9 +167,9 @@ def test_a_positional_only_param_is_not_silently_dropped():
     quax.register(primitive, unwrap=_Unwrapping)(lambda q, axes=None, /: q)
 
     (method,) = quax._dispatch._rules[primitive].methods
-    with pytest.raises(TypeError, match="positional-only"):
+    with pytest.raises(TypeError, match="does not accept"):
         method.implementation(_Unwrapping(1.0), axes=(0,))
-    # Other params are still dropped.
+    # A param left at None is still dropped.
     method.implementation(_Unwrapping(1.0), out_sharding=None)
 
 
@@ -250,3 +235,56 @@ def test_unwrap_ignores_annotations():
 
     quax.register(primitive, unwrap=_Unwrapping)(leafy)
     assert len(quax._dispatch._rules[primitive].methods) == 1
+
+
+def test_an_unnamed_none_param_is_dropped():
+    primitive = _fresh("test_none_dropped")
+
+    @quax.register(primitive)
+    def none_boxed(x: Boxed) -> Any:
+        return x
+
+    (method,) = quax._dispatch._rules[primitive].methods
+    out = method.implementation(Boxed(1.0), out_dtype=None, out_sharding=None)
+    assert isinstance(out, Boxed)
+
+
+def test_an_unnamed_param_with_a_value_is_an_error():
+    """Dropping `axes=(0,)` would silently sum every axis."""
+    primitive = _fresh("test_value_kept")
+
+    @quax.register(primitive)
+    def value_boxed(x: Boxed) -> Any:
+        return x
+
+    (method,) = quax._dispatch._rules[primitive].methods
+    with pytest.raises(TypeError, match=r"does not accept .*'axes'"):
+        method.implementation(Boxed(1.0), axes=(0,))
+
+
+def test_a_callable_object_rule_is_not_mutated():
+    class Rule:
+        scale: "int"
+
+        def __call__(self, x: Boxed, *, k: int = 1) -> Any:
+            return x
+
+    before = dict(Rule.__annotations__)
+    primitive = _fresh("test_callable_value")
+    quax.register(primitive)(Rule())
+    function = quax._dispatch._rules[primitive]
+    repr(function.methods)
+    assert Rule.__annotations__ == before
+    method, _ = function.resolve_method((Boxed(1.0),))
+    assert isinstance(method(Boxed(1.0), out_dtype=None), Boxed)
+
+
+def test_generated_unwrap_rules_are_named_after_the_primitive():
+    import functools
+
+    primitive = _fresh("test_named_prim")
+    quax.register(primitive, unwrap=_Unwrapping)(
+        functools.partial(lambda x, *, k: x, k=2)
+    )
+    (method,) = quax._dispatch._rules[primitive].methods
+    assert method.implementation.__name__ == "test_named_prim__unwrapping"
