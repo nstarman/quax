@@ -166,14 +166,13 @@ class HiValue(ArrayValue):
         super().__init_subclass__(**kwargs)
         # A subclass that annotates `leaf` with its hijax value class lets
         # `quax.register` recognise rules written against that class.
-        ann = cls.__dict__.get("__annotations__", {}).get("leaf")
-        if isinstance(ann, str):
-            try:
-                import typing
-
-                ann = typing.get_type_hints(cls).get("leaf")
-            except Exception:
-                ann = None
+        # `inspect.get_annotations`, not `cls.__dict__["__annotations__"]`:
+        # from Python 3.14 (PEP 649) annotations are evaluated lazily and are
+        # not in the class `__dict__`.
+        try:
+            ann = inspect.get_annotations(cls, eval_str=True).get("leaf")
+        except Exception:  # an unresolvable string annotation
+            ann = None
         if isinstance(ann, type) and ann is not object:
             _register_leaf_type(ann, cls)
 
