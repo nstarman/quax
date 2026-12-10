@@ -49,7 +49,7 @@ def register(
 
     Keyword arguments are the parameters for this primitive, as passed to
     `prim.bind(... **params)`. A rule receives only the parameters it names
-    (keyword-only, or positional-or-keyword with a default), or all of them if it takes
+    (as keyword-only arguments), or all of them if it takes
     `**kwargs`. Primitives pass parameters a rule rarely needs (`mul_p` passes
     `out_dtype`), and JAX adds new ones between releases, so a rule need not
     accept them; an unnamed param is dropped only when it is `None` (a
@@ -180,17 +180,12 @@ def _named_params(sig: inspect.Signature, /) -> "frozenset[str] | None":
     params = sig.parameters.values()
     if any(p.kind is p.VAR_KEYWORD for p in params):
         return None
-    # Operands (positional parameters without defaults) are never params.
-    return frozenset(
-        p.name
-        for p in params
-        if p.kind is p.KEYWORD_ONLY
-        or (p.kind is p.POSITIONAL_OR_KEYWORD and p.default is not p.empty)
-    )
+    # Only keyword-only parameters: plum dispatches on every positional one.
+    return frozenset(p.name for p in params if p.kind is p.KEYWORD_ONLY)
 
 
 def _filter(
-    fn: Callable[..., Any], sig: inspect.Signature, /
+    fn: Callable[..., Any], sig: inspect.Signature, primitive: jexc.Primitive, /
 ) -> "Callable[[dict[str, Any]], dict[str, Any]] | None":
     """How to filter params for `fn`; `None` when it takes them all.
 
@@ -213,7 +208,8 @@ def _filter(
             return params
         if unused := sorted(k for k in extra if params[k] is not None):
             msg = (
-                f"{name} does not accept the primitive parameter(s) {unused}. "
+                f"the rule {name} for {primitive} does not accept the primitive "
+                f"parameter(s) {unused}. "
                 "Name them as keyword-only arguments, or take `**kwargs`."
             )
             raise TypeError(msg)
@@ -253,7 +249,7 @@ def _methods(
             )
             raise TypeError(msg) from err
         return [fn]
-    keep = _filter(fn, sig)
+    keep = _filter(fn, sig, primitive)
     if unwrap is None:
         return [fn if keep is None else _filtering(fn, keep)]
     return _unwrapped(primitive, fn, sig, unwrap, keep)
@@ -285,9 +281,10 @@ def _filtering(
             setattr(rule, attr, getattr(unwrapped, attr))
         try:
             rule.__annotations__ = unwrapped.__annotations__
-        except NameError:
-            # Python 3.14 (PEP 649), an unquoted forward reference: evaluate it
-            # lazily, in `unwrapped`'s globals, at first dispatch.
+        except Exception:  # noqa: BLE001
+            # Python 3.14 (PEP 649): an annotation that cannot be evaluated yet
+            # (a forward reference, a circular import). Evaluate it lazily, in
+            # `unwrapped`'s globals, at first dispatch.
             rule.__annotate__ = unwrapped.__annotate__  # type: ignore[attr-defined]
         rule.__wrapped__ = fn  # type: ignore[attr-defined]
         return rule
@@ -324,7 +321,9 @@ def _filtering(
         for p in sig.parameters.values()
         if p.annotation is not p.empty
     }
-    rule.__name__ = rule.__qualname__ = base.__name__
+    rule.__name__ = rule.__qualname__ = (
+        base.__name__ if isinstance(fn, functools.partial) else type(fn).__name__
+    )
     rule.__module__ = base.__module__
     return rule
 

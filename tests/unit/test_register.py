@@ -399,3 +399,28 @@ def test_a_jit_wrapped_rule_is_filtered():
     (method,) = quax._dispatch._rules[primitive].methods
     out = method.implementation(Boxed(1.0), out_dtype=None)
     assert isinstance(out, Boxed)
+
+
+@pytest.mark.skipif(
+    __import__("sys").version_info < (3, 14), reason="PEP 649 lazy annotations"
+)
+def test_an_annotation_that_raises_attributeerror_until_later(tmp_path, monkeypatch):
+    module = tmp_path / "attr_mod.py"
+    module.write_text(
+        "import sys, equinox as eqx, jax, jax.numpy as jnp, quax\n"
+        "from jax import lax\n"
+        "ns = sys.modules[__name__]\n"
+        "@quax.register(lax.neg_p)\n"
+        "def neg_later(x: ns.Later4) -> ns.Later4:\n"
+        "    return Later4(-x.array)\n"
+        "class Later4(quax.ArrayValue):\n"
+        "    array: jax.Array = eqx.field(converter=jnp.asarray)\n"
+        "    def materialise(self): return self.array\n"
+        "    def aval(self):\n"
+        "        return jax.core.ShapedArray(self.array.shape, self.array.dtype)\n"
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    import attr_mod  # type: ignore[import-not-found]
+
+    out = quax.quaxify(lambda a: -a)(attr_mod.Later4(1.0))
+    assert float(out.array) == -1.0
