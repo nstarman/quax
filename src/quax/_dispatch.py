@@ -83,15 +83,20 @@ def register(
     A decorator for registering a multiple dispatch rule with the specified primitive.
     """
 
-    def _register(rule: CT, /) -> CT:
-        if unwrap is None:
+    if unwrap is None:
+
+        def _register(rule: CT, /) -> CT:
             _register_raw(primitive, rule, precedence)
-        else:
+            return rule
+
+    else:
+
+        def _register(rule: CT, /) -> CT:
             method, combos = _unwrapped(primitive, rule, unwrap)
             for types in combos:
                 signature = plum.Signature(*types, precedence=precedence)
                 _register_raw(primitive, method, precedence, signature)
-        return rule
+            return rule
 
     return _register
 
