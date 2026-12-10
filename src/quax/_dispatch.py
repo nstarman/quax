@@ -267,7 +267,7 @@ def _methods(
             f"cannot read the signature of {fn!r} ({primitive}), so it is "
             "registered as is and receives every primitive parameter. Give it "
             "`**kwargs`, or register a plain function instead.",
-            stacklevel=4,
+            stacklevel=3,
         )
         return [fn]
     keep = _filter(fn, sig, primitive, unwrap)
@@ -308,9 +308,13 @@ def _filtering(
             # first dispatch, into `unwrapped`'s own dict, so that plum
             # resolving a quoted hint in it is seen through `__wrapped__` too.
             def annotate(format: int, /) -> dict[str, Any]:
-                if format == 1:  # annotationlib.Format.VALUE
+                import annotationlib
+
+                if format == annotationlib.Format.VALUE:
                     return unwrapped.__annotations__
-                return unwrapped.__annotate__(format)  # type: ignore[attr-defined]
+                if format == annotationlib.Format.VALUE_WITH_FAKE_GLOBALS:
+                    raise NotImplementedError
+                return annotationlib.get_annotations(unwrapped, format=format)
 
             rule.__annotate__ = annotate  # type: ignore[attr-defined]
         rule.__wrapped__ = fn  # type: ignore[attr-defined]

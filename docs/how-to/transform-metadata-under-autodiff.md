@@ -44,6 +44,7 @@ multiplication by `-1`, which the existing primitives already cover:
 
 ```python
 import quax.examples.hijax as hijax_units
+
 quax.register(jax.lax.neg_p, unwrap=hijax_units.Unitful)(
     lambda q: hijax_units.mul(q, jnp.asarray(-1.0))
 )
