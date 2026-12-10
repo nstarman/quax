@@ -119,7 +119,8 @@ From an audit of `quax.experimental.hijax` and `quax.examples.hijax` on JAX
 - Forward-only `checkpoint` (no `grad`) on a hijax argument drops the type on
   JAX 0.10.1 to 0.11.1 (a JAX bug, fixed in 0.12); `quaxify(jax.checkpoint(f))`
   works on every tested JAX.
-- `jax.vmap` of a checkpointed function fails on every tested JAX (a JAX bug);
+- `jax.vmap` of a checkpointed function fails on every tested JAX (a JAX bug,
+  [jax#43350](https://github.com/jax-ml/jax/issues/43350));
   use `quaxify(jax.vmap(jax.checkpoint(f)))`.
 - `jax.shard_map` on the example type needs `jit` and inputs already sharded to
   match the spec. `jax.device_put` refuses every hijax value; put the array on
