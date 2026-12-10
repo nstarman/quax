@@ -305,6 +305,7 @@ def _filtering(
         base = fn.func
     else:
         base = getattr(type(fn), "__call__", None)
+    base = inspect.unwrap(base) if base is not None else base  # jit-wrapped
     base = getattr(base, "__func__", base)  # a partial of a method
     try:
         if not inspect.isfunction(base):

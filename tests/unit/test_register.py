@@ -440,3 +440,36 @@ def test_a_defaulted_positional_param_still_receives_a_primitive_param():
     method, _ = function.resolve_method((Boxed(1.0),))
     method(Boxed(1.0), axes=(0,), out_sharding=None)
     assert got == {"axes": (0,)}
+
+
+def test_partial_of_jit_wrapped_rule_is_filtered(recwarn):
+    """`partial(jax.jit(rule))` is unwrapped like a bare `jax.jit(rule)`."""
+    import functools
+    import warnings
+
+    import jax
+    import jax.numpy as jnp
+    from jax import lax
+
+    import quax
+
+    class Z(quax.ArrayValue):
+        x: jax.Array
+
+        def aval(self):
+            return jax.core.ShapedArray(self.x.shape, self.x.dtype)
+
+        def materialise(self):
+            return self.x
+
+    def r(x: Z, *, axes):
+        return Z(jnp.sum(x.x, axis=axes))
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        quax.register(lax.reduce_sum_p)(
+            functools.partial(jax.jit(r, static_argnames="axes"))
+        )
+    out = quax.quaxify(lambda a: a.sum())(Z(jnp.arange(3.0)))
+    assert isinstance(out, Z)
+    assert out.x == 3.0
