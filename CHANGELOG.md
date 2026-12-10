@@ -1,0 +1,152 @@
+# Changelog
+
+Notable changes to Quax. Patch releases on the `versions/v0.4.x` branch are
+listed on the [GitHub releases page](https://github.com/nstarman/quax/releases).
+
+## v0.5.0 (unreleased)
+
+The headline is interoperation with JAX's own extension API for custom types,
+[`jax.experimental.hijax`](https://docs.jax.dev/en/latest/301/hijax-types.html),
+together with a single registration API, `quax.register`, that covers both
+ordinary Quax rules and rules written against a hijax type.
+
+Compared with v0.4.6, v0.5.0 adds everything below. Fixes that were already
+backported to v0.4.x are listed at the end.
+
+### Highlights
+
+- **hijax interoperation** ([#245](https://github.com/nstarman/quax/pull/245)).
+  Quax and hijax answer opposite questions: Quax runs *existing* JAX code on a
+  new type, hijax gives a new type its *own* operations. They compose, and the
+  combination gives a type that keeps its identity through `jit`, `grad`, `vjp`,
+  `jvp` and `custom_vjp`, so for example a cotangent can carry different units
+  from its primal.
+  - New `quax.experimental.hijax` module. `HiValue` wraps a hijax value as a
+    `quax.Value`, with an `aval()` that stays a `ShapedArray` and a leaf that is
+    not re-wrapped. The module also re-exports the hijax names that JAX renames
+    between releases (`HiPrim`, `HiType`, `MappingSpec`, `register_hitype`,
+    `instantiate_zeros`, ...), so downstream code never spells either upstream
+    name.
+  - New worked example, `quax.examples.hijax`: units built the hijax way and
+    wrapped in a Quax type, so unmodified `jnp` code runs and the units appear in
+    the jaxpr.
+  - `quaxify` no longer leaks a `_QuaxTracer` inside a hijax value in its output.
+  - New docs: [Quax and hijax](docs/hijax.md),
+    [what does not work with a hijax value](docs/hijax-limits.md),
+    [build a hijax value](docs/how-to/build-a-hijax-value.md),
+    [transform metadata under autodiff](docs/how-to/transform-metadata-under-autodiff.md)
+    and [why Quax is not built on hijax](docs/why-not-built-on-hijax.md).
+- **One registration API** ([#312](https://github.com/nstarman/quax/pull/312)).
+  `quax.register` gains an `unwrap=` option, so a rule can be written against
+  the hijax leaf and Quax handles unwrapping and re-wrapping:
+
+  ```python
+  quax.register(lax.mul_p, unwrap=Unitful)(hi.mul)
+  quax.register(lax.reduce_sum_p, unwrap=Unitful)(lambda q, *, axes: hi.sum(q, axes))
+  ```
+
+  With `unwrap=Cls`, one method is registered for every combination of `Cls` and
+  `ArrayLike` operands that contains at least one `Cls`. Operands are the rule's
+  positional parameters without defaults; `*args` is refused at registration.
+  A rule receives the primitive params it names, or all of them with
+  `**kwargs`. An unnamed param is dropped only when it is `None`; any other
+  value raises `TypeError`, so dropping a param can never change a result.
+  Multiple-result primitives are supported. `HiValue` gains two overridable
+  classmethods, `unwrap_operands(args)` and `wrap_result(args, out)`.
+  Rules registered without `unwrap=` behave exactly as before.
+- **`jax.custom_vjp` under `quaxify`**
+  ([#219](https://github.com/nstarman/quax/pull/219)). This was the last entry
+  in the list of unsupported JAX features. Reverse mode through libraries built
+  on `custom_vjp` (for example `diffrax`, via `equinox.internal`) now works,
+  helped by two follow-ups:
+  - `cond` materialises mismatched branch outputs instead of failing, which
+    happens when a library pre-allocates a buffer Quax never saw
+    ([#222](https://github.com/nstarman/quax/pull/222)).
+  - Python scalar residuals stay static through `custom_vjp`
+    ([#223](https://github.com/nstarman/quax/pull/223)).
+
+### hijax fixes and limits
+
+From an audit of `quax.experimental.hijax` and `quax.examples.hijax` on JAX
+0.9.2 through 0.12.1 ([#310](https://github.com/nstarman/quax/pull/310),
+[#311](https://github.com/nstarman/quax/pull/311),
+[#313](https://github.com/nstarman/quax/pull/313)):
+
+- `jax.linearize` and `jax.checkpoint` (under `grad`) now work on the hijax
+  example: `linearize` and the transpose `checkpoint` needs are derived from each
+  primitive's `jvp` and `vjp`.
+- A primitive with no rule raises "Refusing to materialise <type> in
+  `<primitive>`", naming the primitive.
+- `lax.scan` over a hijax input inside `quaxify` keeps the hijax type when
+  slicing; a `Unitful` carry under `jit`/`grad` works on JAX 0.10.2 and 0.11.0.
+- `Unitful` under `vmap` broadcasts a per-example scalar against a per-example
+  array.
+- `quaxify` no longer raises for a `str` or a scalar-type class such as
+  `jnp.float32` in its output.
+- `x**0` has a zero gradient at 0 instead of NaN.
+- `HiValue` results are rebuilt with `eqx.tree_at`, so subclasses with extra
+  fields or a richer `__init__` keep working.
+- CI now runs the hijax tests on JAX 0.10.2, 0.11.0, 0.11.1 and the latest
+  release.
+
+**Known limitations.** The full list, each reproduced on a real JAX, is in
+[docs/hijax-limits.md](docs/hijax-limits.md). In short:
+
+- `quax.experimental.hijax` needs JAX 0.10.2 or newer; 0.11.1 is the
+  recommended minimum. Quax itself still supports JAX 0.7.2 and newer.
+- `jax.jacfwd`, `jax.jacrev` and `jax.hessian` on a hijax *argument* fail; build
+  the hijax value inside the function instead.
+- Forward-only `checkpoint` (no `grad`) drops the type on JAX 0.10.1 to 0.11.1,
+  and `vmap` of a checkpointed function fails on 0.10.2. Both are JAX bugs.
+- `jax.shard_map` and `jax.device_put` are not supported by the example type.
+- `jax.grad` *inside* `quaxify` gives a cotangent of the primal's type; put
+  `grad` outside `quaxify`.
+- A hijax value is an opaque pytree leaf, so Optax, `jax.tree.map` arithmetic and
+  `eqx.filter_*` do not work with it. `eqx.filter_grad` silently returns an empty
+  gradient; use `jax.grad`.
+- Registering the same primitive for the same class twice silently replaces the
+  first rule.
+
+`quax.experimental` is outside Quax's semantic-versioning promise and may
+change in any release. `HiValue` and `quax.register(..., unwrap=...)` are the
+parts other libraries depend on, and will change last, with a note here.
+
+### Other additions
+
+- `quax.examples.lora.trainable_filter(model)` returns a filter spec that keeps
+  the frozen `w` out of the gradient and out of parameter counts
+  ([#248](https://github.com/nstarman/quax/pull/248)).
+
+### Other fixes
+
+- `TridiagonalMatrix` handles batched `dot_general` with interleaved or permuted
+  batch axes ([#287](https://github.com/nstarman/quax/pull/287)).
+
+### Performance
+
+- `LoraArray.aval()` no longer binds a primitive
+  ([#249](https://github.com/nstarman/quax/pull/249)).
+
+### Documentation
+
+- The docs are reorganized into tutorials, how-to guides, explanation and
+  reference ([#234](https://github.com/nstarman/quax/pull/234),
+  [#236](https://github.com/nstarman/quax/pull/236)), with new pages on
+  autodiff, control flow and the loop-carry trap, recovering a NaN gradient, the
+  sharp bits, and using a custom kernel
+  ([#309](https://github.com/nstarman/quax/pull/309)).
+- `quaxify` documents that a `Value` captured by a closure is not quaxified
+  ([#301](https://github.com/nstarman/quax/pull/301)).
+- README examples and the `skills/quax` Agent Skill are executed as tests.
+
+### Already released in v0.4.x
+
+These fixes are in v0.5.0 too, and were backported to the v0.4.x series:
+`dataclass_transform` for `Value` subclasses (#196, v0.4.1), concrete return
+type from `_FastModuleMeta.__call__` (#198, v0.4.2), `scan_p`'s removed `linear`
+param (#205, v0.4.3), `Value.aval()` evaluated under the parent trace (#216),
+loop carries whose static metadata changes are rejected (#233), dispatch not
+cached by type for unfaithful rules (#258), `while_p` consts counted by leaf
+(#260), minimum equinox 0.13.3 (#211) (all v0.4.4), beartype 0.23 support
+(#269, v0.4.5), `Zero` negative integer powers (#276), `Zero` static-slice
+validation (#282) and JAX 0.12 support (#284) (v0.4.6).
