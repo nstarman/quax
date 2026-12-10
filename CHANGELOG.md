@@ -116,6 +116,10 @@ parts other libraries depend on, and will change last, with a note here.
 - `quax.examples.lora.trainable_filter(model)` returns a filter spec that keeps
   the frozen `w` out of the gradient and out of parameter counts
   ([#248](https://github.com/nstarman/quax/pull/248)).
+- `jax.custom_jvp` works under `quaxify` with JAX's opt-in `jax_custom_jvp3` flag
+  (JAX 0.12+): the body runs under Quax and the custom JVP rule is used for
+  differentiation, as without the flag
+  ([#289](https://github.com/nstarman/quax/pull/289)).
 
 ### Other fixes
 
