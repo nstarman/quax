@@ -82,7 +82,9 @@ From working through the known limitations below
 - `quax.examples.hijax`: `UnitfulArray` supports `+`, `-`, `*` and negation, so
   `jax.tree.map` arithmetic (and Optax's scaling transforms) work on it; and
   the type supports `jax.shard_map` under `jit` through the new
-  `UnitfulArrayPspec`, with `grad` inside and across the `shard_map`.
+  `UnitfulArrayPspec`, with `grad` inside and across the `shard_map` (a
+  replicated operand's cotangent is summed over the devices, like a plain
+  array's).
 
 ### hijax fixes and limits
 
@@ -123,8 +125,9 @@ From an audit of `quax.experimental.hijax` and `quax.examples.hijax` on JAX
   [jax#43350](https://github.com/jax-ml/jax/issues/43350));
   use `quaxify(jax.vmap(jax.checkpoint(f)))`.
 - `jax.shard_map` on the example type needs `jit` and inputs already sharded to
-  match the spec. `jax.device_put` refuses every hijax value; put the array on
-  its devices before wrapping it.
+  match the spec. `grad` across it fails when a 0-d hijax value is a residual
+  (a JAX bug); give that value shape `(1,)`. `jax.device_put` refuses every
+  hijax value; put the array on its devices before wrapping it.
 - `jax.grad` *inside* `quaxify` gives a cotangent of the primal's type; put
   `grad` outside `quaxify`, or seed `jax.vjp` with a typed cotangent.
 - A hijax value is a single opaque pytree leaf. `jax.tree.map` arithmetic works

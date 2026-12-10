@@ -157,6 +157,10 @@ class UnitfulArray(metaclass=_UnitfulArrayMeta):
     def __repr__(self) -> str:
         return f"UnitfulArray({self.array}, {str_units(self.units)})"
 
+    # Make `np_array * q` call `q.__rmul__` rather than NumPy looping over
+    # `np_array` and multiplying each element by `q`.
+    __array_ufunc__ = None
+
     # Arithmetic, so that `jax.tree.map(lambda z: 0.1 * z, tree)` works on a
     # tree holding one of these. Each applies a primitive below; under a trace
     # the same operators are forwarded through the type (`UnitfulArrayTy._mul`
@@ -168,10 +172,10 @@ class UnitfulArray(metaclass=_UnitfulArrayMeta):
         return add(other, self)
 
     def __sub__(self, other: Any) -> "UnitfulArray":
-        return add(self, mul(-1, other))
+        return add(self, _negate(other))
 
     def __rsub__(self, other: Any) -> "UnitfulArray":
-        return add(other, mul(-1, self))
+        return add(other, _negate(self))
 
     def __mul__(self, other: Any) -> "UnitfulArray":
         return mul(self, other)
@@ -335,10 +339,10 @@ class UnitfulArrayTy(HiType):
         return add(y, x)
 
     def _sub(self, x: Any, y: Any) -> Any:
-        return add(x, mul(-1, y))
+        return add(x, _negate(y))
 
     def _rsub(self, x: Any, y: Any) -> Any:
-        return add(y, mul(-1, x))
+        return add(y, _negate(x))
 
     def _mul(self, x: Any, y: Any) -> Any:
         return mul(x, y)
@@ -932,12 +936,56 @@ def unwrap(q: UnitfulArray, /) -> ArrayLike:
 
 def add(x: Any, y: Any, /) -> UnitfulArray:
     """Add two unitful arrays of the same units and shape."""
+    x, y = _match_varying(x, y)
     return Add(jax.typeof(x), jax.typeof(y))(x, y)
 
 
 def mul(x: Any, y: Any, /) -> UnitfulArray:
     """Multiply two unitful arrays, or one and a plain array."""
+    x, y = _match_varying(x, y)
     return Mul(jax.typeof(x), jax.typeof(y))(x, y)
+
+
+def _negate(x: Any, /) -> Any:
+    """`-x`, through `mul` only if `x` is unitful.
+
+    Negating a plain operand directly keeps a Python scalar weakly typed, so
+    `q - 0.5` stays in `q`'s dtype; `mul(-1, 0.5)` would make it a strong
+    float32 first.
+    """
+    return mul(-1, x) if isinstance(jax.typeof(x), UnitfulArrayTy) else -x
+
+
+def _varying(x: Any, /) -> frozenset:
+    """The `shard_map` mesh axes `x` varies over; empty outside one."""
+    mat = getattr(jax.typeof(x), "mat", None)
+    return frozenset() if mat is None else mat.varying
+
+
+def _match_varying(x: Any, y: Any, /) -> tuple[Any, Any]:
+    """Mark each operand as varying over the mesh axes the other varies over.
+
+    Inside `shard_map`, JAX's own binary operations do this to a replicated
+    operand (`pcast(..., to="varying")`), and it is what makes autodiff right:
+    the transpose of that cast sums the operand's cotangent over the axes, so
+    the gradient of a replicated operand collects every shard's contribution
+    instead of only its own.
+    """
+    vx, vy = _varying(x), _varying(y)
+    if vx == vy:
+        return x, y
+    return _pcast_varying(x, vy - vx), _pcast_varying(y, vx - vy)
+
+
+def _pcast_varying(x: Any, axes: frozenset, /) -> Any:
+    if not axes:
+        return x
+    names = tuple(sorted(axes, key=str))
+    aval = jax.typeof(x)
+    if isinstance(aval, UnitfulArrayTy):
+        array = jax.lax.pcast(unwrap(x), names, to="varying")
+        return wrap(array, aval.units)
+    return jax.lax.pcast(x, names, to="varying")
 
 
 def int_pow(q: UnitfulArray, y: int, /) -> UnitfulArray:

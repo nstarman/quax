@@ -380,6 +380,19 @@ def scan_quax(*args: ArrayValue | ArrayLike, jaxpr, **kwargs: Any) -> Any:
 _remat_quax_cache: dict[tuple, tuple] = {}
 
 
+def _remat_key_type(x: Any, /) -> Any:
+    """`x`'s type, for the cache key, with a hi type's lo types spelled out.
+
+    A hijax type need not compare its lo types (`UnitfulArrayTy` does not, so
+    that a sharding does not split dispatch), but the traced body depends on
+    them: on their shardings and on which manual axes they vary over.
+    """
+    aval = core.typeof(x)
+    if hi_aval(x) is None:
+        return aval
+    return (aval, tuple(aval.lo_ty()))
+
+
 @register(remat_p)
 def remat_quax(
     *args: ArrayValue | ArrayLike,
@@ -405,7 +418,7 @@ def remat_quax(
         fn = jexc.jaxpr_as_fun(ClosedJaxpr(jaxpr, ()))
         return _Quaxify(fn, True, dynamic=False)(*args)
 
-    key = (id(jaxpr), treedef, tuple(core.typeof(x) for x in leaves))
+    key = (id(jaxpr), treedef, tuple(_remat_key_type(x) for x in leaves))
     entry = _remat_quax_cache.get(key)
     if entry is None:
         fn = jexc.jaxpr_as_fun(ClosedJaxpr(jaxpr, ()))

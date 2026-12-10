@@ -39,9 +39,11 @@ import jax
 import jax._src.core as jax_core
 import jax.extend.core as jexc
 from jax._src.ad_util import add_jaxvals_p
+from jaxtyping import ArrayLike
 
 from .._compat import hi_aval, JAX_VERSION
 from .._dispatch import register
+from .._quaxify import quaxify
 from .._values import ArrayValue, Value, ValueLike
 
 
@@ -271,3 +273,20 @@ def add_any_hivalue_hivalue(x: HiValue, y: HiValue, /) -> HiValue:
     """
     leaf = jax.typeof(x.leaf).vspace_add(x.leaf, y.leaf)
     return _rewrap(type(x), (x, y), leaf)
+
+
+@register(add_jaxvals_p)
+def add_any_hivalue_array(x: HiValue, y: ArrayLike, /) -> Any:
+    """Accumulate a `HiValue` cotangent and a plain one.
+
+    A value used both with another `HiValue` and with a plain array gets one
+    cotangent of each kind. There is no hi type to add them in, so this is an
+    ordinary addition, through whatever rule the type has for `lax.add`.
+    """
+    return quaxify(jax.lax.add)(x, y)  # pyright: ignore[reportArgumentType]
+
+
+@register(add_jaxvals_p)
+def add_any_array_hivalue(x: ArrayLike, y: HiValue, /) -> Any:
+    """`add_any_hivalue_array` with the operands the other way round."""
+    return quaxify(jax.lax.add)(x, y)  # pyright: ignore[reportArgumentType]

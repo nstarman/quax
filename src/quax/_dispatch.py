@@ -102,9 +102,14 @@ def register(
 
         def _register(rule: CT, /) -> CT:
             method, combos = _unwrapped(primitive, rule, unwrap)
+            replaced: list[tuple[Any, plum.Signature]] = []
             for types in combos:
                 signature = plum.Signature(*types, precedence=precedence)
-                _register_raw(primitive, method, precedence, signature, rule)
+                replaced += _register_raw(
+                    primitive, method, precedence, signature, rule, False
+                )
+            if replaced:  # one warning for the one registration
+                _warn_replaced(primitive, rule, replaced)
             return rule
 
     return _register
@@ -116,14 +121,19 @@ def _register_raw(
     precedence: int,
     signature: "plum.Signature | None" = None,
     origin: Any = None,
+    warn: bool = True,
     /,
-) -> None:
+) -> list[tuple[Any, "plum.Signature"]]:
     """Add one plum method for `primitive`, with this signature if given.
 
     `origin` is the function the user registered (`rule` itself, unless
     `unwrap=` generated it), and is what a redefinition is reported against.
+    Returns the `(earlier rule, signature)` this replaced, if any, having
+    warned about it unless `warn` is false.
     """
-    _warn_if_redefined(primitive, rule, precedence, signature, origin)
+    replaced = _replaced_rule(primitive, rule, precedence, signature, origin)
+    if replaced and warn:
+        _warn_replaced(primitive, rule if origin is None else origin, replaced)
     try:
         existing_rule = _rules[primitive]
     except KeyError:
@@ -145,21 +155,22 @@ def _register_raw(
     # so clearing the whole cache is cheaper than scanning for matching
     # keys and keeps the hot-path lookup at a single dict.get.
     _dispatch_cache.clear()
+    return replaced
 
 
-def _warn_if_redefined(
+def _replaced_rule(
     primitive: jexc.Primitive,
     rule: Any,
     precedence: int,
     signature: "plum.Signature | None",
     origin: Any,
     /,
-) -> None:
-    """Warn when `rule` would replace a rule already registered for `primitive`.
+) -> list[tuple[Any, "plum.Signature"]]:
+    """The `(earlier rule, signature)` that `rule` would replace, if any.
 
     Plum keeps one method per signature (precedence included), so a second rule
     with the same signature replaces the first without a word. Registering the
-    same definition again (a re-run notebook cell, say) is not reported.
+    same definition again (a re-run notebook cell, say) is not a replacement.
     """
     if signature is None:
         try:
@@ -167,18 +178,31 @@ def _warn_if_redefined(
         except Exception:  # noqa: BLE001
             # An annotation plum cannot resolve yet (a forward reference): plum
             # will resolve it lazily, and we cannot compare it now.
-            return
+            return []
     origin = rule if origin is None else origin
     seen = _registered.setdefault(primitive, {})
     previous = seen.get(signature)
     seen[signature] = origin
     if previous is None or _same_definition(previous, origin):
-        return
+        return []
+    return [(previous, signature)]
+
+
+def _warn_replaced(
+    primitive: jexc.Primitive,
+    origin: Any,
+    replaced: list[tuple[Any, "plum.Signature"]],
+    /,
+) -> None:
+    """Warn, at the user's registration, that `origin` replaced earlier rules."""
+    earlier = list(dict.fromkeys(_describe(prev) for prev, _ in replaced))
+    signatures = ", ".join(str(sig) for _, sig in replaced)
+    plural = "s" if len(replaced) > 1 else ""
     msg = (
-        f"{_describe(origin)} replaces {_describe(previous)} as the rule for "
-        f"`{primitive}` with signature {signature}, so the earlier rule will no "
-        "longer be used. A rule is replaced only by one with the same "
-        "signature and `precedence`."
+        f"{_describe(origin)} replaces {' and '.join(earlier)} as the rule for "
+        f"`{primitive}` with signature{plural} {signatures}, so the earlier rule "
+        "will no longer be used there. A rule is replaced only by one with the "
+        "same signature and `precedence`."
     )
     # Point at the first frame outside Quax. Counted rather than fixed because
     # runtime type checkers (the test suite's jaxtyping import hook, for one)
@@ -195,16 +219,51 @@ def _same_definition(a: Any, b: Any, /) -> bool:
     """Whether `a` and `b` are one definition, perhaps executed twice.
 
     Re-running a notebook cell, or reloading a module, makes a new function
-    object from the same definition; that is not a replacement worth reporting.
+    object from the same source; that is not a replacement worth reporting.
+    Functions are compared by their code (not by name: every lambda is called
+    `<lambda>`) and by what their closures hold, so two closures a factory
+    made over different values are different rules.
     """
     if a is b:
         return True
-    key = ("__module__", "__qualname__")
-    names_a = tuple(getattr(a, k, None) for k in key)
-    qualname = names_a[1]
-    if not isinstance(qualname, str) or "<lambda>" in qualname:  # all share a name
+    code_a, code_b = getattr(a, "__code__", None), getattr(b, "__code__", None)
+    if code_a is None or code_b is None:
+        key = ("__module__", "__qualname__")
+        return all(
+            getattr(a, k, None) is not None
+            and getattr(a, k, None) == getattr(b, k, None)
+            for k in key
+        )
+    if _code_key(code_a) != _code_key(code_b):
         return False
-    return names_a == tuple(getattr(b, k, None) for k in key)
+    cells_a, cells_b = a.__closure__ or (), b.__closure__ or ()
+    return len(cells_a) == len(cells_b) and all(
+        _same_value(_contents(x), _contents(y))
+        for x, y in zip(cells_a, cells_b, strict=True)
+    )
+
+
+def _code_key(code: Any, /) -> tuple:
+    # Not the file name or line: a re-run notebook cell has new ones.
+    return (code.co_name, code.co_code, code.co_consts, code.co_names)
+
+
+def _contents(cell: Any, /) -> Any:
+    try:
+        return cell.cell_contents
+    except ValueError:  # an empty cell
+        return cell
+
+
+def _same_value(x: Any, y: Any, /) -> bool:
+    if x is y:
+        return True
+    if callable(x) and callable(y):
+        return _same_definition(x, y)
+    try:
+        return bool(x == y)
+    except Exception:  # noqa: BLE001  (an array, say)
+        return False
 
 
 def _describe(fn: Any, /) -> str:

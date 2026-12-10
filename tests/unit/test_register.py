@@ -274,3 +274,37 @@ def test_replacing_one_lambda_with_another_warns():
     quax.register(primitive, unwrap=_Unwrapping)(lambda x, y: x + y)
     with pytest.warns(UserWarning, match="replaces"):
         quax.register(primitive, unwrap=_Unwrapping)(lambda x, y: x * y)
+
+
+def test_re_running_a_lambda_is_quiet(recwarn):
+    primitive = _fresh("test_rerun_lambda")
+
+    def make():
+        return lambda x, y: x + y
+
+    quax.register(primitive, unwrap=_Unwrapping)(make())
+    quax.register(primitive, unwrap=_Unwrapping)(make())
+
+    assert not recwarn.list
+
+
+def test_closures_over_different_values_warn():
+    primitive = _fresh("test_closures")
+
+    def make(k):
+        def scaled_boxed(x: Boxed) -> Any:
+            return k
+
+        return scaled_boxed
+
+    quax.register(primitive)(make(1))
+    with pytest.warns(UserWarning, match="replaces"):
+        quax.register(primitive)(make(2))
+
+
+def test_an_unwrap_replacement_warns_once():
+    primitive = _fresh("test_warn_once")
+    quax.register(primitive, unwrap=_Unwrapping)(lambda x, y: x + y)
+    with pytest.warns(UserWarning, match="replaces") as rec:
+        quax.register(primitive, unwrap=_Unwrapping)(lambda x, y: x * y)
+    assert len([w for w in rec if "replaces" in str(w.message)]) == 1

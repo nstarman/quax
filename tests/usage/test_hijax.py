@@ -464,3 +464,68 @@ def test_a_product_inside_shard_map_varies_like_either_operand(no_tracer_leak_ch
         f = jax.jit(jax.shard_map(body, mesh=mesh, in_specs=specs, out_specs=P()))
         with pytest.raises(ValueError, match="replication"):
             f(y, x)
+
+
+def test_grad_of_a_replicated_operand_sums_over_the_shards(no_tracer_leak_check):
+    """A replicated operand's cotangent is summed over the devices it meets."""
+    from jax.sharding import NamedSharding, PartitionSpec as P
+
+    from quax.examples.hijax import UnitfulArrayPspec
+
+    n = len(jax.devices())
+    mesh = jax.make_mesh((n,), ("i",))
+    xs = jax.device_put(jnp.arange(2.0 * n), NamedSharding(mesh, P("i")))
+    s = jax.device_put(jnp.full(2, 3.0), NamedSharding(mesh, P()))
+    specs = (UnitfulArrayPspec(P()), UnitfulArrayPspec(P("i")))
+
+    def smap(body):
+        return jax.jit(jax.shard_map(body, mesh=mesh, in_specs=specs, out_specs=P("i")))
+
+    times = smap(lambda s, x: hijax.unwrap(hijax.mul(s, x)))
+    plus = smap(lambda s, x: hijax.unwrap(hijax.add(x, s)))
+    with jax.set_mesh(mesh):
+        ds_times = jax.grad(
+            lambda s: jnp.sum(times(hijax.wrap(s, ()), hijax.wrap(xs, meters)))
+        )(s)
+        ds_plus = jax.grad(
+            lambda s: jnp.sum(plus(hijax.wrap(s, meters), hijax.wrap(xs, meters)))
+        )(s)
+
+    assert jnp.allclose(ds_times, jnp.arange(2.0 * n).reshape(n, 2).sum(0))
+    assert jnp.allclose(ds_plus, jnp.full(2, float(n)))
+
+
+def test_grad_inside_quaxify_adds_a_typed_and_a_plain_cotangent(
+    no_tracer_leak_check,
+):
+    """`a` gets one cotangent of its own type (from `a*a`) and one plain one."""
+    x = Unitful(jnp.arange(3.0), ())
+    c = jnp.ones(3)
+
+    g = quax.quaxify(jax.grad(lambda a: jnp.sum(a * a) + jnp.sum(a * c)))(x)
+
+    assert isinstance(g, Unitful)
+    assert jnp.allclose(g.array, 2 * jnp.arange(3.0) + 1)
+
+
+def test_numpy_defers_to_a_unitful_array():
+    import numpy as np
+
+    out = np.ones(3, np.float32) * hijax.wrap(jnp.ones(3), meters)
+
+    assert isinstance(out, UnitfulArray)
+    assert jax.typeof(out).units == ((meters, 1),)
+
+
+@pytest.mark.parametrize("op", [lambda q: q - 0.5, lambda q: 0.5 - q])
+def test_subtracting_a_python_scalar_keeps_the_array_dtype(no_tracer_leak_check, op):
+    q = hijax.wrap(jnp.ones(3, jnp.float16), ())
+
+    out = jax.jit(op)(q)
+    # The lowered value must have the dtype the type promises, or XLA refuses
+    # an op that mixes it with another dtype.
+    mixed = jax.jit(lambda q: hijax.unwrap(op(q)) * jnp.ones(3, jnp.float32))(q)
+
+    assert jax.typeof(out).dtype == jnp.float16
+    assert hijax.unwrap(out).dtype == jnp.float16
+    assert mixed.dtype == jnp.float32
