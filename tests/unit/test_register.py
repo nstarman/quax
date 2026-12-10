@@ -339,3 +339,21 @@ def test_a_bound_method_rule_in_a_future_annotations_module(tmp_path, monkeypatc
     b = method_mod.B(1.0)
     assert float(quax.quaxify(lambda a: -a)(b).array) == -1.0
     assert float(quax.quaxify(abs)(b).array) == 1.0
+
+
+def test_an_operand_name_is_never_a_param():
+    primitive = _fresh("test_operand_name")
+    got: list[Any] = []
+    quax.register(primitive, unwrap=_Unwrapping)(lambda q, y, *, k=None: got.append(k))
+    method = next(
+        m
+        for m in quax._dispatch._rules[primitive].methods
+        if tuple(m.signature.types) == (_Unwrapping, _Unwrapping)
+    )
+    with pytest.raises(TypeError, match=r"does not accept .*'q'"):
+        method.implementation(_Unwrapping(1.0), _Unwrapping(2.0), q=3)
+
+
+def test_unwrap_of_a_builtin_names_the_fix():
+    with pytest.raises(TypeError, match="lambda that names them"):
+        quax.register(_fresh("test_builtin"), unwrap=_Unwrapping)(max)

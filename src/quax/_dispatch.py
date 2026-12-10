@@ -179,8 +179,12 @@ def _named_params(sig: inspect.Signature, /) -> "frozenset[str] | None":
     params = sig.parameters.values()
     if any(p.kind is p.VAR_KEYWORD for p in params):
         return None
+    # Operands (positional parameters without defaults) are never params.
     return frozenset(
-        p.name for p in params if p.kind in (p.KEYWORD_ONLY, p.POSITIONAL_OR_KEYWORD)
+        p.name
+        for p in params
+        if p.kind is p.KEYWORD_ONLY
+        or (p.kind is p.POSITIONAL_OR_KEYWORD and p.default is not p.empty)
     )
 
 
@@ -223,9 +227,14 @@ def _methods(
     """The plum methods to register for one rule."""
     try:
         sig = inspect.signature(fn)
-    except (TypeError, ValueError):  # e.g. a builtin
+    except (TypeError, ValueError) as err:  # e.g. a builtin
         if unwrap is not None:
-            raise
+            msg = (
+                f"cannot read the signature of {fn!r} ({primitive}), which "
+                f"`unwrap={unwrap.__name__}` needs to count its operands. Wrap it "
+                "in a lambda that names them, e.g. `lambda x, y, **kw: fn(x, y)`."
+            )
+            raise TypeError(msg) from err
         return [fn]
     keep = _filter(fn, sig)
     if unwrap is None:
@@ -262,11 +271,19 @@ def _filtering(
     else:
         base = getattr(type(fn), "__call__", None)
     base = getattr(base, "__func__", base)  # a partial of a method
-    if not inspect.isfunction(base):
-        return fn
     try:
+        if not inspect.isfunction(base):
+            raise TypeError  # noqa: TRY301
         hints = typing.get_type_hints(base)
-    except Exception:  # a forward reference to a class not defined yet
+    except Exception:  # not introspectable, or a forward reference not yet defined
+        import warnings
+
+        warnings.warn(
+            f"cannot resolve the annotations of {fn!r} now, so it is registered "
+            "as is and receives every primitive parameter. Give it `**kwargs`, or "
+            "register a plain function instead.",
+            stacklevel=4,
+        )
         return fn
     sig = inspect.signature(fn)
     sig = sig.replace(
