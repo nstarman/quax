@@ -67,6 +67,9 @@ backported to v0.4.x are listed at the end.
 
 ### Since v0.5.0rc1
 
+From working through the known limitations below
+([#315](https://github.com/nstarman/quax/pull/315)):
+
 - `quax.register` warns when a rule replaces an earlier one for the same
   primitive, signature and precedence, which plum used to do silently. The
   warning points at the second registration.
