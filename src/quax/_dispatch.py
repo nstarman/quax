@@ -21,8 +21,6 @@ _rules: dict[jexc.Primitive, plum.Function] = {}
 # Sentinel for "no matching rule; fall through to _default_process".
 _DISPATCH_MISS = object()
 _dispatch_cache: dict[tuple, Any] = {}
-# A resolved rule, as called with filtered params (see `_filtered`).
-_filtered_cache: dict[tuple[jexc.Primitive, int], tuple[Any, Any]] = {}
 
 
 def register(
@@ -46,16 +44,8 @@ def register(
     All positional arguments will be (subclasses of) [`quax.Value`][] -- these are the
     set of types that Quax will attempt to perform multiple dispatch with.
 
-    Keyword arguments are the parameters for this primitive, as passed to
-    `prim.bind(... **params)`. A rule receives only the parameters it names
-    (keyword-only, or positional-or-keyword with a default), or all of them if it takes
-    `**kwargs`. Primitives pass parameters a rule rarely needs (`mul_p` passes
-    `out_dtype`), and JAX adds new ones between releases, so a rule need not
-    accept them; an unnamed param is dropped only when it is `None` (a
-    primitive's "default" value), and is otherwise an error. The parameters are
-    read, at first dispatch, through `functools.wraps` decorators (such as
-    `jaxtyped` or `jax.jit`) from the innermost function; a rule whose signature
-    cannot be read (a builtin) receives every param.
+    All keyword arguments will be the parameters for this primitive, as passed to
+    `prim.bind(... **params)`.
 
     !!! Example
 
@@ -83,7 +73,10 @@ def register(
         parameters without defaults (so `*args` is refused), and their
         annotations are not used for dispatch. A hijax function that takes a
         primitive param positionally (`int_pow(q, y)`) would look like a binary
-        rule: adapt it, e.g. `lambda q, *, y: int_pow(q, y)`.
+        rule: adapt it, e.g. `lambda q, *, y: int_pow(q, y)`. The rule gets
+        only the primitive params it names (or all, with `**kwargs`); an
+        unnamed one is dropped if `None` (`mul_p`'s `out_dtype`), otherwise it
+        is an error.
 
     **Returns:**
 
@@ -132,7 +125,6 @@ def _register_raw(
     # so clearing the whole cache is cheaper than scanning for matching
     # keys and keeps the hot-path lookup at a single dict.get.
     _dispatch_cache.clear()
-    _filtered_cache.clear()
 
 
 DefaultCallable: TypeAlias = Callable[
@@ -190,46 +182,38 @@ def _wrap_if_array(x: Any, /) -> Value:
 # ---------------------------------------------------------------------------
 
 
-def _filtered(primitive: jexc.Primitive, rule: Any, /) -> Any:
-    """`rule` as dispatch calls it: with only the primitive params it accepts.
+def _keep(
+    primitive: jexc.Primitive, fn: Any, parameters: Any, /
+) -> "Callable[[dict[str, Any]], dict[str, Any]] | None":
+    """The primitive params `fn` accepts; `None` when it takes `**kwargs`.
 
-    It accepts those it names (keyword-only, or positional-or-keyword with a
-    default), or all of them with `**kwargs`. An unnamed param is dropped if it
-    is `None` (a primitive's "use the default"), and is otherwise an error.
-    Called once plum has resolved `rule`, so its annotations are evaluated.
+    `fn` gets those it names (keyword-only, or positional-or-keyword with a
+    default). An unnamed param is dropped if it is `None` (a primitive's "use
+    the default", such as `mul_p`'s `out_dtype`), and is otherwise an error.
     """
-    key = (primitive, id(rule))
-    if (hit := _filtered_cache.get(key)) is not None:
-        return hit[1]
-    try:
-        params = inspect.signature(rule).parameters.values()
-    except (TypeError, ValueError):  # no readable signature, e.g. a builtin
-        params = [inspect.Parameter("_", inspect.Parameter.VAR_KEYWORD)]
-    if any(p.kind is p.VAR_KEYWORD for p in params):
-        call = rule
-    else:
-        named = frozenset(
-            p.name
-            for p in params
-            if p.kind is p.KEYWORD_ONLY
-            or (p.kind is p.POSITIONAL_OR_KEYWORD and p.default is not p.empty)
-        )
+    if any(p.kind is p.VAR_KEYWORD for p in parameters):
+        return None
+    named = frozenset(
+        p.name
+        for p in parameters
+        if p.kind is p.KEYWORD_ONLY
+        or (p.kind is p.POSITIONAL_OR_KEYWORD and p.default is not p.empty)
+    )
 
-        def call(*args: Any, **params: Any) -> Any:
-            if params.keys() <= named:
-                return rule(*args, **params)
-            extra = params.keys() - named
-            if unused := sorted(k for k in extra if params[k] is not None):
-                msg = (
-                    f"the rule {getattr(rule, '__name__', rule)!r} for {primitive} "
-                    f"does not accept the primitive parameter(s) {unused}. Name "
-                    "them as keyword-only arguments, or take `**kwargs`."
-                )
-                raise TypeError(msg)
-            return rule(*args, **{k: params[k] for k in params.keys() & named})
+    def keep(params: dict[str, Any], /) -> dict[str, Any]:
+        if params.keys() <= named:
+            return params
+        extra = params.keys() - named
+        if unused := sorted(k for k in extra if params[k] is not None):
+            msg = (
+                f"{fn!r} (the unwrapped rule for {primitive}) does not accept the "
+                f"primitive parameter(s) {unused}. Name them as keyword-only "
+                "arguments, or take `**kwargs`."
+            )
+            raise TypeError(msg)
+        return {k: params[k] for k in params.keys() & named}
 
-    _filtered_cache[key] = (rule, call)  # keeps `rule`, so its id, alive
-    return call
+    return keep
 
 
 def _unwrapped(
@@ -241,7 +225,7 @@ def _unwrapped(
             msg = f"`unwrap={cls.__name__}` needs a `{name}` classmethod."
             raise TypeError(msg)
     try:
-        params = inspect.signature(fn).parameters.values()
+        parameters = inspect.signature(fn).parameters.values()
     except (TypeError, ValueError) as err:  # e.g. a builtin
         msg = (
             f"cannot read the signature of {fn!r} ({primitive}), which "
@@ -249,7 +233,7 @@ def _unwrapped(
             "in a lambda that names them, e.g. `lambda x, y, **kw: fn(x, y)`."
         )
         raise TypeError(msg) from err
-    if any(p.kind is p.VAR_POSITIONAL for p in params):
+    if any(p.kind is p.VAR_POSITIONAL for p in parameters):
         msg = (
             f"cannot unwrap operands for {fn!r} ({primitive}): it takes `*args`, so "
             "its number of operands is unknown. Name the operands, e.g. "
@@ -259,7 +243,7 @@ def _unwrapped(
     # The operands: positional parameters without a default (`axes=None` is not).
     arity = sum(
         p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD) and p.default is p.empty
-        for p in params
+        for p in parameters
     )
     if arity == 0:
         msg = (
@@ -271,8 +255,12 @@ def _unwrapped(
     unwrap_operands, wrap_result = cls.unwrap_operands, cls.wrap_result
     multiple = primitive.multiple_results
 
+    keep = _keep(primitive, fn, parameters)
+
     def rule(*args: Any, **params: Any) -> Any:
-        out = _filtered(primitive, fn)(*unwrap_operands(args), **params)
+        if keep is not None:
+            params = keep(params)
+        out = fn(*unwrap_operands(args), **params)
         if multiple:
             return [wrap_result(args, o) for o in out]
         return wrap_result(args, out)

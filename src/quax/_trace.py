@@ -18,7 +18,6 @@ from ._dispatch import (
     _default_process,
     _dispatch_cache,
     _DISPATCH_MISS,
-    _filtered,
     _rules,
     _wrap_if_array,
 )
@@ -180,7 +179,6 @@ class _QuaxTrace(
                         _dispatch_cache[cache_key] = _DISPATCH_MISS
                     out = _default_process(primitive, values, params)
                 else:
-                    method = _filtered(primitive, method)
                     if rule._resolver.is_faithful:
                         _dispatch_cache[cache_key] = method
                     out = method(*values, **params)

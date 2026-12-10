@@ -347,10 +347,10 @@ Mostly JAX's:
 
 Quax's:
 
-- `quax.register` passes a rule the primitive parameters it names (or all of
-  them, with `**kwargs`). An unnamed parameter is dropped only when it is
-  `None`; any other value is an error, so name it or take `**kwargs`. Adapt with
-  a lambda when the parameters do not line up.
+- `quax.register(..., unwrap=)` passes a rule the primitive parameters it names
+  (or all of them, with `**kwargs`). An unnamed parameter is dropped only when it
+  is `None`; any other value is an error, so name it or take `**kwargs`. Adapt
+  with a lambda when the parameters do not line up.
 - An unwrapped rule's operands are its positional parameters without defaults,
   so a `*args` function is refused; name the operands in a lambda.
 - `grad` inside `quaxify` cannot see your hijax type, only the plain array type
