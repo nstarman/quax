@@ -14,9 +14,8 @@ may change or be removed in any release, because it follows
 narrower. Names that JAX renames (`HiPrim` was `VJPHiPrimitive` up to 0.11.1,
 `MappingSpec` became public in 0.11.0) are resolved inside Quax, so you import
 them from `quax.experimental.hijax` and never spell either. `HiValue` and
-`quax.register(..., unwrap=...)` are the surface other libraries depend on
-(`register_rules` is deprecated in their favour); they will change
-last, and with a note in the release notes.
+`quax.register(..., unwrap=...)` are the surface other libraries depend on;
+they will change last, and with a note in the release notes.
 
 ## JAX versions
 

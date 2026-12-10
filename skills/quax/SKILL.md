@@ -399,7 +399,7 @@ Hard constraints, if you do reach for hijax:
   (supplies `aval`/`materialise` and the `leaf` field, correctly), and
   `quax.register(primitive, unwrap=cls)(hijax_fn)` registers a rule written
   against the leaf, generating the mixed operand combinations.
-  (`register_rules` is deprecated.) `quax.experimental.hijax` also re-exports
+  `quax.experimental.hijax` also re-exports
   the hijax names, so a rename upstream never reaches your code.
 - Working example: `quax.examples.hijax`. User-facing guidance:
   `docs/hijax.md`. Why quax is not built on hijax, with the three constraints
