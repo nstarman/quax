@@ -2,11 +2,9 @@
 
 __all__ = ("register",)
 
-import functools
 import inspect
 import itertools
 import sys
-import typing
 from collections.abc import Callable, Sequence
 from typing import Any, cast, TypeAlias
 
@@ -24,6 +22,8 @@ _rules: dict[jexc.Primitive, plum.Function] = {}
 # Sentinel for "no matching rule; fall through to _default_process".
 _DISPATCH_MISS = object()
 _dispatch_cache: dict[tuple, Any] = {}
+# A resolved rule, as called with filtered params, keyed by `id(rule)`.
+_filtered_cache: dict[int, tuple[Any, Any]] = {}
 
 
 def register(
@@ -53,11 +53,10 @@ def register(
     `**kwargs`. Primitives pass parameters a rule rarely needs (`mul_p` passes
     `out_dtype`), and JAX adds new ones between releases, so a rule need not
     accept them; an unnamed param is dropped only when it is `None` (a
-    primitive's "default" value), and is otherwise an error. (A
-    `functools.partial` or callable object whose annotations cannot be resolved
-    when it is registered is registered as is, and must take `**kwargs`.)
-    The parameters are read through `functools.wraps` decorators (such as
-    `jaxtyped` or `jax.jit`), which forward them, from the innermost function.
+    primitive's "default" value), and is otherwise an error. The parameters are
+    read, at first dispatch, through `functools.wraps` decorators (such as
+    `jaxtyped` or `jax.jit`) from the innermost function; a rule whose signature
+    cannot be read (a builtin) receives every param.
 
     !!! Example
 
@@ -93,15 +92,24 @@ def register(
     """
 
     def _register(rule: CT, /) -> CT:
-        for method in _methods(primitive, rule, unwrap):
-            _register_raw(primitive, method, precedence)
+        if unwrap is None:
+            _register_raw(primitive, rule, precedence)
+        else:
+            for method, types in _unwrapped(primitive, rule, unwrap):
+                _register_raw(primitive, method, precedence, types)
         return rule
 
     return _register
 
 
-def _register_raw(primitive: jexc.Primitive, rule: Any, precedence: int, /) -> None:
-    """Add one plum method for `primitive`."""
+def _register_raw(
+    primitive: jexc.Primitive,
+    rule: Any,
+    precedence: int,
+    types: "tuple[Any, ...] | None" = None,
+    /,
+) -> None:
+    """Add one plum method for `primitive`, with these operand types if given."""
     try:
         existing_rule = _rules[primitive]
     except KeyError:
@@ -114,12 +122,16 @@ def _register_raw(primitive: jexc.Primitive, rule: Any, precedence: int, /) -> N
         existing_rule = plum.Dispatcher().abstract(new_rule)
 
         _rules[primitive] = existing_rule
-    existing_rule.dispatch(rule, precedence=precedence)
+    if types is None:
+        existing_rule.dispatch(rule, precedence=precedence)
+    else:
+        existing_rule.register(rule, plum.Signature(*types, precedence=precedence))
     # Invalidate all cached dispatch decisions so newly registered rules
     # are picked up on the next call.  Registration is rare (import-time)
     # so clearing the whole cache is cheaper than scanning for matching
     # keys and keeps the hot-path lookup at a single dict.get.
     _dispatch_cache.clear()
+    _filtered_cache.clear()
 
 
 DefaultCallable: TypeAlias = Callable[
@@ -249,144 +261,49 @@ def _signature(fn: Callable[..., Any], /) -> inspect.Signature:
     return inspect.signature(fn)
 
 
-def _methods(
-    primitive: jexc.Primitive, fn: Any, unwrap: "type[Value] | None", /
-) -> list[Any]:
-    """The plum methods to register for one rule."""
-    try:
-        sig = _signature(fn)
-    except (TypeError, ValueError) as err:  # e.g. a builtin
-        if unwrap is not None:
-            msg = (
-                f"cannot read the signature of {fn!r} ({primitive}), which "
-                f"`unwrap={unwrap.__name__}` needs to count its operands. Wrap it "
-                "in a lambda that names them, e.g. `lambda x, y, **kw: fn(x, y)`."
-            )
-            raise TypeError(msg) from err
-        import warnings
+def _filtered(primitive: jexc.Primitive, rule: Any, /) -> Any:
+    """`rule`, as called by dispatch: receiving only the params it accepts.
 
-        warnings.warn(
-            f"cannot read the signature of {fn!r} ({primitive}), so it is "
-            "registered as is and receives every primitive parameter. Give it "
-            "`**kwargs`, or register a plain function instead.",
-            stacklevel=3,
-        )
-        return [fn]
-    keep = _filter(fn, sig, primitive, unwrap)
-    if unwrap is None:
-        return [fn if keep is None else _filtering(fn, keep)]
-    return _unwrapped(primitive, fn, sig, unwrap, keep)
-
-
-def _filtering(
-    fn: Callable[..., Any], keep: "Callable[[dict[str, Any]], dict[str, Any]]", /
-) -> Callable[..., Any]:
-    """`fn`, receiving only the params `keep` passes.
-
-    Plum dispatches on the wrapper exactly as on `fn`. For a function or a
-    method, `inspect.signature` follows `__wrapped__` to `fn`, and the
-    annotations dict is the underlying function's own, so plum resolving a
-    forward reference (lazily, from that function's module) updates both. A
-    `functools.partial` or callable object has its annotations resolved here,
-    into fresh attributes; if they cannot be resolved yet, `fn` is registered
-    as is, and then has to accept every param (`**kwargs`).
+    Plum dispatches on the rule as registered; its params are filtered only
+    once it has been resolved, so its annotations are never touched.
     """
-
-    def rule(*args: Any, **params: Any) -> Any:
-        return fn(*args, **keep(params))
-
-    # Through `functools.wraps`-style wrappers (`jax.jit`, `eqx.filter_jit`).
-    unwrapped = inspect.unwrap(fn)
-    if inspect.ismethod(unwrapped):
-        unwrapped = unwrapped.__func__
-    if inspect.isfunction(unwrapped):
-        for attr in ("__name__", "__qualname__", "__module__", "__doc__"):
-            setattr(rule, attr, getattr(unwrapped, attr))
-        try:
-            rule.__annotations__ = unwrapped.__annotations__
-        except Exception:  # noqa: BLE001
-            # Python 3.14 (PEP 649): an annotation that cannot be evaluated yet
-            # (a forward reference, a circular import). Evaluate it lazily, at
-            # first dispatch, into `unwrapped`'s own dict, so that plum
-            # resolving a quoted hint in it is seen through `__wrapped__` too.
-            def annotate(format: int, /) -> dict[str, Any]:
-                import annotationlib  # pyright: ignore[reportMissingImports]
-
-                if format == annotationlib.Format.VALUE:
-                    return unwrapped.__annotations__
-                if format == annotationlib.Format.VALUE_WITH_FAKE_GLOBALS:
-                    raise NotImplementedError
-                return annotationlib.get_annotations(
-                    unwrapped, format=annotationlib.Format(format)
-                )
-
-            rule.__annotate__ = annotate  # type: ignore[attr-defined]
-        rule.__wrapped__ = fn  # type: ignore[attr-defined]
-        return rule
-    # The function whose annotations to resolve: through partials, jit
-    # wrappers, bound methods and callable objects, in any nesting.
-    base: Any = unwrapped
-    for _ in range(16):
-        if isinstance(base, functools.partial):
-            base = base.func
-        elif inspect.ismethod(base):
-            base = base.__func__
-        elif inspect.isfunction(base) or not callable(base):
-            break
-        elif hasattr(base, "__wrapped__"):
-            base = inspect.unwrap(base)
-        else:
-            base = type(base).__call__
     try:
-        if not inspect.isfunction(base):
-            raise TypeError  # noqa: TRY301
-        hints = typing.get_type_hints(base, include_extras=True)
-    except Exception:  # not introspectable, or a forward reference not yet defined
-        import warnings
+        return _filtered_cache[id(rule)][1]
+    except KeyError:
+        pass
+    try:
+        keep = _filter(rule, _signature(rule), primitive)
+    except (TypeError, ValueError):  # no readable signature, e.g. a builtin
+        keep = None
+    if keep is None:
+        call = rule
+    else:
 
-        warnings.warn(
-            f"cannot resolve the annotations of {fn!r} now, so it is registered "
-            "as is and receives every primitive parameter. Give it `**kwargs`, or "
-            "register a plain function instead.",
-            stacklevel=4,
-        )
-        return fn
-    sig = inspect.signature(fn)
-    sig = sig.replace(
-        parameters=[
-            p.replace(annotation=hints.get(p.name, p.annotation))
-            for p in sig.parameters.values()
-        ],
-        return_annotation=hints.get("return", sig.return_annotation),
-    )
-    rule.__signature__ = sig  # type: ignore[attr-defined]
-    rule.__annotations__ = {
-        p.name: p.annotation
-        for p in sig.parameters.values()
-        if p.annotation is not p.empty
-    }
-    rule.__name__ = rule.__qualname__ = (
-        base.__name__
-        if isinstance(unwrapped, functools.partial)
-        else type(unwrapped).__name__
-    )
-    rule.__module__ = base.__module__
-    return rule
+        def call(*args: Any, **params: Any) -> Any:
+            return rule(*args, **keep(params))
+
+    _filtered_cache[id(rule)] = (rule, call)  # keep `rule` alive with its id
+    return call
 
 
 def _unwrapped(
-    primitive: jexc.Primitive,
-    fn: Callable[..., Any],
-    sig: inspect.Signature,
-    cls: Any,
-    keep: "Callable[[dict[str, Any]], dict[str, Any]] | None",
-    /,
-) -> list[Any]:
-    """One method per combination of `cls` and `ArrayLike` operands."""
+    primitive: jexc.Primitive, fn: Callable[..., Any], cls: Any, /
+) -> "list[tuple[Callable[..., Any], tuple[Any, ...]]]":
+    """One rule, with a signature per combination of `cls` and `ArrayLike`."""
     for name in ("unwrap_operands", "wrap_result"):
         if not hasattr(cls, name):
             msg = f"`unwrap={cls.__name__}` needs a `{name}` classmethod."
             raise TypeError(msg)
+    try:
+        sig = _signature(fn)
+    except (TypeError, ValueError) as err:  # e.g. a builtin
+        msg = (
+            f"cannot read the signature of {fn!r} ({primitive}), which "
+            f"`unwrap={cls.__name__}` needs to count its operands. Wrap it "
+            "in a lambda that names them, e.g. `lambda x, y, **kw: fn(x, y)`."
+        )
+        raise TypeError(msg) from err
+    keep = _filter(fn, sig, primitive, cls)
     params = list(sig.parameters.values())
     if any(p.kind is p.VAR_POSITIONAL for p in params):
         msg = (
@@ -408,31 +325,18 @@ def _unwrapped(
         raise ValueError(msg)
     unwrap_operands, wrap_result = cls.unwrap_operands, cls.wrap_result
     multiple = primitive.multiple_results
-    base = primitive.name
 
-    methods = []
-    for types in itertools.product((cls, ArrayLike), repeat=arity):
-        if cls not in types:
-            continue
+    def rule(*args: Any, **params: Any) -> Any:
+        if keep is not None:
+            params = keep(params)
+        out = fn(*unwrap_operands(args), **params)
+        if multiple:
+            return [wrap_result(args, o) for o in out]
+        return wrap_result(args, out)
 
-        def rule(*args: Any, **params: Any) -> Any:
-            if keep is not None:
-                params = keep(params)
-            out = fn(*unwrap_operands(args), **params)
-            if multiple:
-                return [wrap_result(args, o) for o in out]
-            return wrap_result(args, out)
-
-        parameters = [
-            inspect.Parameter(f"x{i}", inspect.Parameter.POSITIONAL_ONLY, annotation=t)
-            for i, t in enumerate(types)
-        ]
-        parameters.append(inspect.Parameter("params", inspect.Parameter.VAR_KEYWORD))
-        rule.__signature__ = inspect.Signature(parameters)  # type: ignore[attr-defined]
-        rule.__annotations__ = {f"x{i}": t for i, t in enumerate(types)}
-        operands = "_".join(
-            cls.__name__.lower() if t is cls else "arraylike" for t in types
-        )
-        rule.__name__ = rule.__qualname__ = f"{base}_{operands}"
-        methods.append(rule)
-    return methods
+    rule.__name__ = rule.__qualname__ = f"{primitive.name}_{cls.__name__.lower()}"
+    return [
+        (rule, types)
+        for types in itertools.product((cls, ArrayLike), repeat=arity)
+        if cls in types
+    ]

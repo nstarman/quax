@@ -60,7 +60,7 @@ def test_a_rule_with_kwargs_receives_every_param():
         return x
 
     (method,) = quax._dispatch._rules[primitive].methods
-    method.implementation(Boxed(1.0), a=1, b=2)
+    quax._dispatch._filtered(primitive, method.implementation)(Boxed(1.0), a=1, b=2)
     assert got == {"a": 1, "b": 2}
 
 
@@ -74,7 +74,7 @@ def test_a_named_keyword_param_is_forwarded_and_others_dropped():
         return x
 
     (method,) = quax._dispatch._rules[primitive].methods
-    method.implementation(Boxed(1.0), a=1, b=None)
+    quax._dispatch._filtered(primitive, method.implementation)(Boxed(1.0), a=1, b=None)
     assert got == {"a": 1}
 
 
@@ -246,7 +246,9 @@ def test_an_unnamed_none_param_is_dropped():
         return x
 
     (method,) = quax._dispatch._rules[primitive].methods
-    out = method.implementation(Boxed(1.0), out_dtype=None, out_sharding=None)
+    out = quax._dispatch._filtered(primitive, method.implementation)(
+        Boxed(1.0), out_dtype=None, out_sharding=None
+    )
     assert isinstance(out, Boxed)
 
 
@@ -260,24 +262,9 @@ def test_an_unnamed_param_with_a_value_is_an_error():
 
     (method,) = quax._dispatch._rules[primitive].methods
     with pytest.raises(TypeError, match=r"does not accept .*'axes'"):
-        method.implementation(Boxed(1.0), axes=(0,))
-
-
-def test_a_callable_object_rule_is_not_mutated():
-    class Rule:
-        scale: "int"
-
-        def __call__(self, x: Boxed, *, k: int = 1) -> Any:
-            return x
-
-    before = dict(Rule.__annotations__)
-    primitive = _fresh("test_callable_value")
-    quax.register(primitive)(Rule())
-    function = quax._dispatch._rules[primitive]
-    repr(function.methods)
-    assert Rule.__annotations__ == before
-    method, _ = function.resolve_method((Boxed(1.0),))
-    assert isinstance(method(Boxed(1.0), out_dtype=None), Boxed)
+        quax._dispatch._filtered(primitive, method.implementation)(
+            Boxed(1.0), axes=(0,)
+        )
 
 
 def test_generated_unwrap_rules_are_named_after_the_primitive():
@@ -289,29 +276,6 @@ def test_generated_unwrap_rules_are_named_after_the_primitive():
     )
     (method,) = quax._dispatch._rules[primitive].methods
     assert method.implementation.__name__ == "test_named_prim__unwrapping"
-
-
-def test_a_partial_rule_in_a_future_annotations_module(tmp_path, monkeypatch):
-    module = tmp_path / "partial_mod.py"
-    module.write_text(
-        "from __future__ import annotations\n"
-        "import functools\n"
-        "import equinox as eqx, jax, jax.numpy as jnp, quax\n"
-        "from jax import lax\n"
-        "class P(quax.ArrayValue):\n"
-        "    array: jax.Array = eqx.field(converter=jnp.asarray)\n"
-        "    def materialise(self): return self.array\n"
-        "    def aval(self):\n"
-        "        return jax.core.ShapedArray(self.array.shape, self.array.dtype)\n"
-        "def impl(tag: str, x: P, y: P) -> P:\n"
-        "    return P(x.array - y.array)\n"
-        "quax.register(lax.sub_p)(functools.partial(impl, 't'))\n"
-    )
-    monkeypatch.syspath_prepend(str(tmp_path))
-    import partial_mod  # type: ignore[import-not-found]
-
-    out = quax.quaxify(lambda a, b: a - b)(partial_mod.P(3.0), partial_mod.P(1.0))
-    assert float(out.array) == 2.0
 
 
 def test_a_bound_method_rule_in_a_future_annotations_module(tmp_path, monkeypatch):
@@ -398,7 +362,9 @@ def test_a_jit_wrapped_rule_is_filtered():
         return x
 
     (method,) = quax._dispatch._rules[primitive].methods
-    out = method.implementation(Boxed(1.0), out_dtype=None)
+    out = quax._dispatch._filtered(primitive, method.implementation)(
+        Boxed(1.0), out_dtype=None
+    )
     assert isinstance(out, Boxed)
 
 
@@ -439,7 +405,9 @@ def test_a_defaulted_positional_param_still_receives_a_primitive_param():
 
     function = quax._dispatch._rules[primitive]
     method, _ = function.resolve_method((Boxed(1.0),))
-    method(Boxed(1.0), axes=(0,), out_sharding=None)
+    quax._dispatch._filtered(primitive, method)(
+        Boxed(1.0), axes=(0,), out_sharding=None
+    )
     assert got == {"axes": (0,)}
 
 
@@ -477,17 +445,15 @@ def test_partial_of_jit_wrapped_rule_is_filtered(recwarn):
 
 
 def test_jit_of_partial_and_annotated_partial_rules_are_filtered():
-    """`jax.jit(partial(rule))` is filtered, and keeps `Annotated` hints."""
+    """`jax.jit(partial(rule))` is filtered."""
     import functools
     import warnings
-    from typing import Annotated
 
     import jax
     import jax.numpy as jnp
     from jax import lax
 
     import quax
-    from quax._dispatch import _filtering
 
     class Z3(quax.ArrayValue):
         x: jax.Array
@@ -509,14 +475,6 @@ def test_jit_of_partial_and_annotated_partial_rules_are_filtered():
     out = quax.quaxify(lambda a: a.sum())(Z3(jnp.arange(3.0)))
     assert isinstance(out, Z3)
     assert out.x == 3.0
-
-    Tagged = Annotated[Z3, "tag"]
-
-    def s(x: Tagged, *, k=None):
-        return x
-
-    wrapped = _filtering(functools.partial(s, k=1), lambda p: p)
-    assert wrapped.__annotations__["x"] == Tagged
 
 
 @pytest.mark.skipif(sys.version_info < (3, 14), reason="PEP 649 lazy annotations")

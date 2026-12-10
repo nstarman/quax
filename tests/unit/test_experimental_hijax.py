@@ -116,15 +116,12 @@ def test_a_non_hijax_result_is_returned_unwrapped(tagged):
     assert jnp.allclose(out, jnp.asarray(6.0))
 
 
-def test_generated_rules_are_named_after_the_primitive_and_operands():
-    """Tracebacks and plum's ambiguity errors show these names."""
-    names = {
-        m.implementation.__name__ for m in quax._dispatch._rules[lax.mul_p].methods
-    }
-
-    assert "mul_tagged_tagged" in names
-    assert "mul_tagged_arraylike" in names
-    assert "mul_arraylike_tagged" in names
+def test_generated_rules_are_named_after_the_primitive_and_class():
+    """Tracebacks show the name; plum's errors show each operand signature."""
+    methods = quax._dispatch._rules[lax.mul_p].methods
+    names = {m.implementation.__name__ for m in methods}
+    assert "mul_tagged" in names
+    assert len([m for m in methods if m.implementation.__name__ == "mul_tagged"]) == 3
 
 
 def test_a_multiple_results_primitive_wraps_each_result():
