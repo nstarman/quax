@@ -1,4 +1,4 @@
-"""`quax.register`: union expansion, parameter filtering, and unwrapped rules."""
+"""`quax.register`: parameter filtering and unwrapped rules."""
 
 from typing import Any
 

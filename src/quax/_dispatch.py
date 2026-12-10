@@ -255,15 +255,7 @@ def _methods(
         return [fn]
     keep = _filter(fn, sig)
     if unwrap is None:
-        if keep is None:
-            return [fn]
-        try:
-            return [_filtering(fn, keep)]
-        except NameError:
-            # Python 3.14: a forward reference that cannot be evaluated yet.
-            # Register `fn` as is, as before params were filtered; plum resolves
-            # its annotations on first dispatch.
-            return [fn]
+        return [fn if keep is None else _filtering(fn, keep)]
     return _unwrapped(primitive, fn, sig, unwrap, keep)
 
 
@@ -323,7 +315,8 @@ def _filtering(
         parameters=[
             p.replace(annotation=hints.get(p.name, p.annotation))
             for p in sig.parameters.values()
-        ]
+        ],
+        return_annotation=hints.get("return", sig.return_annotation),
     )
     rule.__signature__ = sig  # type: ignore[attr-defined]
     rule.__annotations__ = {
