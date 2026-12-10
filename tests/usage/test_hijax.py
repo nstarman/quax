@@ -424,3 +424,43 @@ def test_shard_map_under_jit(no_tracer_leak_check):
         grad = jax.grad(lambda v: quax.quaxify(jnp.sum)(square(v)).array)(x)
     assert grad.units == PER_METER
     assert jnp.allclose(grad.array, 2 * x.array)
+
+
+@pytest.mark.parametrize(
+    ("dtype", "op"),
+    [
+        (jnp.float16, lambda q: 0.1 * q),
+        (jnp.float16, lambda q: q * 2.0 - q),
+        (jnp.int8, lambda q: -q),
+    ],
+)
+def test_a_python_scalar_keeps_the_array_dtype(no_tracer_leak_check, dtype, op):
+    """A weakly typed scalar adopts the array's dtype, in the type as in the value."""
+    q = hijax.wrap(jnp.ones(3, dtype), meters)
+
+    out = jax.jit(op)(q)
+
+    assert jax.typeof(out).dtype == dtype
+    assert hijax.unwrap(out).dtype == dtype
+
+
+def test_a_product_inside_shard_map_varies_like_either_operand(no_tracer_leak_check):
+    """Operand order must not decide whether JAX checks replication."""
+    from jax.sharding import NamedSharding, PartitionSpec as P
+
+    from quax.examples.hijax import UnitfulArrayPspec
+
+    n = len(jax.devices())
+    mesh = jax.make_mesh((n,), ("i",))
+    x = hijax.wrap(
+        jax.device_put(jnp.arange(2.0 * n), NamedSharding(mesh, P("i"))), meters
+    )
+    y = hijax.wrap(jax.device_put(jnp.ones(2), NamedSharding(mesh, P())), meters)
+    specs = (UnitfulArrayPspec(P()), UnitfulArrayPspec(P("i")))
+    for body in (
+        lambda y, x: hijax.unwrap(hijax.mul(y, x)),
+        lambda y, x: hijax.unwrap(hijax.mul(x, y)),
+    ):
+        f = jax.jit(jax.shard_map(body, mesh=mesh, in_specs=specs, out_specs=P()))
+        with pytest.raises(ValueError, match="replication"):
+            f(y, x)

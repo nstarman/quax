@@ -81,8 +81,8 @@ consequences are the price of the combination.
 
 | | |
 |---|---|
-| `jax.tree.leaves`, `jax.tree.map` | The hijax value is one leaf. The example type defines `+`, `-`, `*` and negation on it, eagerly and under a trace, so `tree.map(lambda z: 0.1 * z, v)` works and keeps the units. |
-| Optax | Transformations that only scale, such as `optax.sgd`'s update, work. `optax.apply_updates` then adds a per-length gradient to a length, which the type rejects as a units error: that is the hijax cotangent type doing its job. Optimisers whose state is built with `jnp.zeros_like` (Adam) fail. |
+| `jax.tree.leaves`, `jax.tree.map` | The hijax value is one leaf. The example type defines `+`, `-`, `*` and negation on it, eagerly and under a trace, so `tree.map(lambda z: 0.1 * z, v)` works and keeps the units. Under a trace, a *traced* plain array must go on the right (`z * lr`, not `lr * z`): both are tracers of one class, so Python never asks the hijax one. |
+| Optax | Transformations that scale by a Python number, such as `optax.sgd`'s update with a constant learning rate, work; a schedule, which multiplies by a traced step size on the left, does not. `optax.apply_updates` then adds a per-length gradient to a length, which the type rejects as a units error: that is the hijax cotangent type doing its job. Optimisers whose state is built with `jnp.zeros_like` (Adam) fail. |
 | `eqx.filter_jit` | Raises `Non-hashable static arguments`: the leaf is not an array, so it is treated as static. Use `jax.jit`. |
 | `eqx.filter_grad` | **Silently returns an empty gradient**, since there is no array leaf to differentiate. Use `jax.grad`. |
 | A hijax value inside an `eqx.Module` | Works under plain `jax.grad`, not under `eqx.filter_*`. |

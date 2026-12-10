@@ -414,9 +414,55 @@ def _result_type(x_aval: Any, y_aval: Any, units: Units, /) -> UnitfulArrayTy:
             "scalar operand broadcasts. Use `broadcast_in_dim` explicitly."
         )
         raise TypeError(msg)
-    dtype = jnp.promote_types(x_aval.dtype, y_aval.dtype)
+    dtype = _promote(x_aval, y_aval)
     template = x_aval if x_aval.shape == shape else y_aval
-    return _unitful_ty(template, shape, dtype, units)  # pyright: ignore[reportArgumentType]
+    other = y_aval if template is x_aval else x_aval
+    out = _unitful_ty(template, shape, dtype, units)  # pyright: ignore[reportArgumentType]
+    return UnitfulArrayTy(out.shape, out.dtype, units, _join_varying(out._lo, other))
+
+
+def _join_varying(lo: Any, other: Any, /) -> Any:
+    """`lo`, also varying over the mesh axes that `other` varies over.
+
+    Inside `shard_map` the result of a binary operation varies over every
+    manual axis either operand varies over -- JAX's own rule for `lax` binary
+    operations. Copying one operand's type would make the result look
+    replicated when only the other operand is sharded, and JAX would then skip
+    its replication check.
+    """
+    other_lo = other._lo if isinstance(other, UnitfulArrayTy) else other
+    mat, other_mat = getattr(lo, "mat", None), getattr(other_lo, "mat", None)
+    if mat is None or other_mat is None or other_mat.varying <= mat.varying:
+        return lo
+    mat = mat.update(varying=mat.varying | other_mat.varying)
+    return lo.update(manual_axis_type=mat)
+
+
+def _kind(dtype: Any, /) -> int:
+    """bool < integer < floating < complex: JAX's categories for weak types."""
+    for i, kind in enumerate((jnp.bool_, jnp.integer, jnp.floating)):
+        if jnp.issubdtype(dtype, kind):
+            return i
+    return 3
+
+
+def _promote(x_aval: Any, y_aval: Any, /) -> Any:
+    """The dtype `x op y` computes, weak types included.
+
+    `0.1 * q` traces `0.1` as a weakly typed float32, and `jnp` lets a weak
+    operand adopt its partner's dtype when it is of the same kind or a lower
+    one, so `expand` computes in float16 for a float16 `q`. The declared type
+    has to agree, so this follows the same rule rather than `promote_types`. A
+    unitful operand is never weak.
+    """
+    x_weak = getattr(x_aval, "weak_type", False)
+    y_weak = getattr(y_aval, "weak_type", False)
+    if x_weak == y_weak:
+        return jnp.promote_types(x_aval.dtype, y_aval.dtype)
+    weak, strong = (x_aval, y_aval) if x_weak else (y_aval, x_aval)
+    if _kind(weak.dtype) <= _kind(strong.dtype):
+        return strong.dtype
+    return weak.dtype
 
 
 def _unitful_ty(
@@ -818,7 +864,7 @@ class BroadcastInDim(_Differentiable):
     def jvp(self, primals: Any, tangents: Any) -> Any:
         (q,), (t,) = primals, tangents
         tangent = broadcast_in_dim(
-            instantiate_zeros(t), self.shape, self.broadcast_dimensions
+            instantiate_zeros(t), self.shape, self.broadcast_dimensions, self.sharding
         )
         return self(q), tangent
 
@@ -848,7 +894,10 @@ class BroadcastInDim(_Differentiable):
             return self(q), None
         shape = (axis_data.size, *self.shape)
         bdims = (0, *(d + 1 for d in self.broadcast_dimensions))
-        return broadcast_in_dim(q, shape, bdims), spec
+        sharding = self.sharding
+        if sharding is not None:  # the new batch axis is not partitioned
+            sharding = sharding.update(spec=PartitionSpec(None, *sharding.spec))
+        return broadcast_in_dim(q, shape, bdims, sharding), spec
 
 
 # ---------------------------------------------------------------------------

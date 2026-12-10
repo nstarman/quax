@@ -63,3 +63,27 @@ def test_grad_inside_quaxify_of_checkpoint():
     f = quax.quaxify(jax.grad(jax.checkpoint(lambda z, v: jnp.sum(z + v)), argnums=1))
     out = f(Zero((3,), jnp.float32), jnp.ones(3))
     assert jnp.array_equal(out, jnp.ones(3))
+
+
+def test_a_per_argument_prevent_cse_is_kept_per_array():
+    """`(False, True)` stays per argument, repeated for each array of a Value."""
+    lora = LoraArray(jnp.ones((3, 3)), rank=1, key=jax.random.key(0))
+    n_lora = len(jax.tree.leaves(lora))
+    f = quax.quaxify(jax.checkpoint(lambda w, v: w @ v, prevent_cse=(False, True)))
+
+    (eqn,) = _remat_eqns(jax.make_jaxpr(f)(lora, jnp.ones(3)))
+
+    flags = eqn.params["prevent_cse"]
+    assert flags[-1] is True  # `v`
+    assert set(flags[-1 - n_lora : -1]) == {False}  # every array of `w`
+
+
+def test_differentiated_is_passed_through():
+    """`grad` inside `quaxify` re-binds the backward remat as differentiated."""
+    lora = LoraArray(jnp.ones((3, 3)), rank=1, key=jax.random.key(0))
+    body = jax.checkpoint(lambda v, w: jnp.sum(jnp.sin(w @ v) * v))
+    f = quax.quaxify(jax.grad(body))
+    jaxpr = jax.make_jaxpr(f)(jnp.ones(3), lora)
+
+    flags = {e.params["differentiated"] for e in _remat_eqns(jaxpr)}
+    assert True in flags

@@ -10,6 +10,7 @@ import jax._src.core as core
 import jax.extend.core as jexc
 import jax.tree_util as jtu
 from jax._src.ad_checkpoint import remat_p
+from jax._src.interpreters import partial_eval as pe
 from jaxtyping import ArrayLike
 
 from ._compat import (
@@ -372,37 +373,67 @@ def scan_quax(*args: ArrayValue | ArrayLike, jaxpr, **kwargs: Any) -> Any:
     return jtu.tree_unflatten(out_tree, out_flat)
 
 
+# Cache for remat_quax: (id(jaxpr), treedef, leaf avals)
+#   -> (jaxpr_wref, quaxified open jaxpr, consts, out_tree)
+# The leaf avals are part of the key because two values with the same aval and
+# tree structure can still hold differently shaped arrays (a LoRA's rank).
+_remat_quax_cache: dict[tuple, tuple] = {}
+
+
 @register(remat_p)
 def remat_quax(
     *args: ArrayValue | ArrayLike,
     jaxpr: Any,
     prevent_cse: Any,
-    policy: Any,
-    **kwargs: Any,
+    **params: Any,
 ) -> Any:
     """Quax handler for ``remat_p``, which `jax.checkpoint` binds.
 
-    Quaxifies the checkpointed body and checkpoints that again, so the body is
-    still rematerialised rather than inlined. The other parameter,
-    `differentiated`, is set by JAX's own autodiff rule and so is not passed
-    on: a fresh `jax.checkpoint` sets it again if this is differentiated.
+    Quaxifies the checkpointed body and binds `remat_p` again with it, so the
+    body is still rematerialised rather than inlined, and every other
+    parameter (`policy`, and `differentiated`, which JAX's own autodiff rules
+    set) is passed through unchanged. A per-argument `prevent_cse` is repeated
+    for each array of an argument that is a `quax.Value`.
 
     Before JAX 0.12, `jax.checkpoint` evaluated without `grad` drops a hijax
     type (a JAX bug), so there a body with a hijax leaf is inlined instead:
     correct, but not rematerialised.
     """
-    del kwargs
     leaves, treedef = jtu.tree_flatten(args)  # remove all Values
-    fn = jexc.jaxpr_as_fun(ClosedJaxpr(jaxpr, ()))
-
-    def quax_fn(*flat: Any) -> Any:
-        body = _Quaxify(fn, True, dynamic=False)
-        return _Quaxify.__call__(body, *jtu.tree_unflatten(treedef, flat))
 
     if not JAX_GE_0_12_0 and any(hi_aval(x) is not None for x in leaves):
-        return quax_fn(*leaves)
+        fn = jexc.jaxpr_as_fun(ClosedJaxpr(jaxpr, ()))
+        return _Quaxify(fn, True, dynamic=False)(*args)
 
-    # `prevent_cse` is a bool, or one per argument from JAX 0.4.36 on.
+    key = (id(jaxpr), treedef, tuple(core.typeof(x) for x in leaves))
+    entry = _remat_quax_cache.get(key)
+    if entry is None:
+        fn = jexc.jaxpr_as_fun(ClosedJaxpr(jaxpr, ()))
+
+        @no_type_check  # for beartype
+        def quax_fn(*flat: Any) -> Any:
+            body = _Quaxify(fn, True, dynamic=False)
+            return _Quaxify.__call__(body, *jtu.tree_unflatten(treedef, flat))
+
+        closed, out_shape = jax.make_jaxpr(quax_fn, return_shape=True)(*leaves)
+        entry = (
+            weakref.ref(jaxpr, _make_cache_finalizer(_remat_quax_cache, key)),
+            pe.convert_constvars_jaxpr(closed.jaxpr),
+            tuple(closed.consts),
+            jtu.tree_structure(out_shape),
+        )
+        _remat_quax_cache[key] = entry
+    _, quax_jaxpr, consts, out_tree = entry
+
+    # `prevent_cse` is a bool, or one per argument (now per array, then).
     if isinstance(prevent_cse, tuple):
-        prevent_cse = any(prevent_cse)
-    return jax.checkpoint(quax_fn, prevent_cse=prevent_cse, policy=policy)(*leaves)
+        per_leaf = (
+            flag
+            for arg, flag in zip(args, prevent_cse, strict=True)
+            for _ in jtu.tree_leaves(arg)
+        )
+        prevent_cse = (False,) * len(consts) + tuple(per_leaf)
+    out_flat = remat_p.bind(
+        *consts, *leaves, jaxpr=quax_jaxpr, prevent_cse=prevent_cse, **params
+    )
+    return jtu.tree_unflatten(out_tree, out_flat)

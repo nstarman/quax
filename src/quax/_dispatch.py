@@ -159,7 +159,7 @@ def _warn_if_redefined(
 
     Plum keeps one method per signature (precedence included), so a second rule
     with the same signature replaces the first without a word. Registering the
-    same function again (a re-run notebook cell, say) is not reported.
+    same definition again (a re-run notebook cell, say) is not reported.
     """
     if signature is None:
         try:
@@ -172,7 +172,7 @@ def _warn_if_redefined(
     seen = _registered.setdefault(primitive, {})
     previous = seen.get(signature)
     seen[signature] = origin
-    if previous is None or previous is origin:
+    if previous is None or _same_definition(previous, origin):
         return
     msg = (
         f"{_describe(origin)} replaces {_describe(previous)} as the rule for "
@@ -189,6 +189,22 @@ def _warn_if_redefined(
     ):
         frame, level = frame.f_back, level + 1
     warnings.warn(msg, UserWarning, stacklevel=level)
+
+
+def _same_definition(a: Any, b: Any, /) -> bool:
+    """Whether `a` and `b` are one definition, perhaps executed twice.
+
+    Re-running a notebook cell, or reloading a module, makes a new function
+    object from the same definition; that is not a replacement worth reporting.
+    """
+    if a is b:
+        return True
+    key = ("__module__", "__qualname__")
+    names_a = tuple(getattr(a, k, None) for k in key)
+    qualname = names_a[1]
+    if not isinstance(qualname, str) or "<lambda>" in qualname:  # all share a name
+        return False
+    return names_a == tuple(getattr(b, k, None) for k in key)
 
 
 def _describe(fn: Any, /) -> str:

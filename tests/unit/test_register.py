@@ -250,3 +250,27 @@ def test_replacing_an_unwrapped_rule_warns():
     quax.register(primitive, unwrap=_Unwrapping)(first)
     with pytest.warns(UserWarning, match=r"second.* replaces .*first"):
         quax.register(primitive, unwrap=_Unwrapping)(second)
+
+
+def test_re_running_a_definition_is_quiet(recwarn):
+    """A re-run notebook cell makes a new function from the same definition."""
+    primitive = _fresh("test_rerun")
+
+    def make():
+        def rerun_boxed(x: Boxed) -> Any:
+            return x
+
+        return rerun_boxed
+
+    quax.register(primitive)(make())
+    quax.register(primitive)(make())
+
+    assert not recwarn.list
+
+
+def test_replacing_one_lambda_with_another_warns():
+    """Every lambda is called `<lambda>`, so a name match proves nothing."""
+    primitive = _fresh("test_lambdas")
+    quax.register(primitive, unwrap=_Unwrapping)(lambda x, y: x + y)
+    with pytest.warns(UserWarning, match="replaces"):
+        quax.register(primitive, unwrap=_Unwrapping)(lambda x, y: x * y)
