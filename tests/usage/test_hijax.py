@@ -279,6 +279,11 @@ def test_an_unregistered_primitive_refuses_to_materialise(length):
         quax.quaxify(jnp.sin)(length)
 
 
+def test_the_refusal_names_the_primitive(length):
+    with pytest.raises(ValueError, match="Refusing to materialise .* in `sin`"):
+        quax.quaxify(jnp.sin)(length)
+
+
 def test_the_unitful_array_is_the_single_pytree_leaf(length):
     """A `Unitful` is a pytree; the hijax value inside it is not."""
     leaves = jax.tree.leaves(length)
@@ -302,3 +307,25 @@ def test_dimensionless_units_are_canonical():
     out = quax.quaxify(lambda a, b: a * b)(per_meter, length)
 
     assert out.units == ()
+
+
+def _energy(a, b):
+    x, y = Unitful(a, meters), Unitful(b, meters)
+    return quax.quaxify(lambda u, v: jnp.sum(u * v + u**2))(x, y).array
+
+
+def test_linearize_matches_jvp():
+    a, b = jnp.arange(3.0), jnp.arange(3.0) + 1
+    out, f_lin = jax.linearize(_energy, a, b)
+    out_jvp, tangent = jax.jvp(_energy, (a, b), (a, b))
+    assert jnp.allclose(out, out_jvp)
+    assert jnp.allclose(f_lin(a, b), tangent)
+
+
+def test_grad_through_checkpoint_matches_grad(no_tracer_leak_check):
+    """`checkpoint` linearizes and then transposes, so it needs both rules."""
+    a, b = jnp.arange(3.0), jnp.arange(3.0) + 1
+    expected = jax.grad(_energy, (0, 1))(a, b)
+    got = jax.grad(jax.checkpoint(_energy), (0, 1))(a, b)
+    for e, g in zip(expected, got, strict=True):
+        assert jnp.allclose(e, g)

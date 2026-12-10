@@ -35,6 +35,7 @@ from typing import Any, TypeAlias
 import jax
 import jax._src.core as jax_core
 import jax.numpy as jnp
+from jax._src.interpreters import ad
 from jaxtyping import ArrayLike
 
 from quax.experimental.hijax import (
@@ -369,7 +370,29 @@ def _align_ranks(size: int, args: Sequence[Any]) -> tuple[Any, ...]:
     )
 
 
-class Wrap(HiPrim):
+class _Differentiable(HiPrim):
+    """Forward-mode `linearize` and, for linear primitives, `transpose`.
+
+    Every primitive here defines `jvp` and `vjp_bwd_retval`; these two rules reuse
+    them, so `jax.linearize` and `jax.checkpoint` (which linearizes and then
+    transposes) need nothing per primitive.
+    """
+
+    def lin(self, nzs_in: Any, *primals: Any) -> Any:
+        # The linear map is the tangent half of `jvp`, evaluated at the primals,
+        # which are kept as the residuals.
+        return self(*primals), primals
+
+    def linearized(self, residuals: Any, *tangents: Any) -> Any:
+        return self.jvp(residuals, tangents)[1]
+
+    def transpose(self, out_ct: Any, *maybe_accums: Any) -> None:
+        # For a primitive linear in every input, whose backward pass needs no
+        # residuals: feed the cotangent to each input's accumulator.
+        self.vjp_bwd(None, out_ct, *maybe_accums)
+
+
+class Wrap(_Differentiable):
     """`array -> UnitfulArray`, attaching static units."""
 
     def __init__(self, x_aval: Any, units: Units) -> None:
@@ -399,7 +422,7 @@ class Wrap(HiPrim):
         return wrap(jnp.moveaxis(x, d, 0), self.units), UnitfulArraySpec()
 
 
-class Unwrap(HiPrim):
+class Unwrap(_Differentiable):
     """`UnitfulArray -> array`, discarding the units."""
 
     def __init__(self, q_aval: UnitfulArrayTy) -> None:
@@ -427,7 +450,7 @@ class Unwrap(HiPrim):
         return self(q), (None if d is None else 0)
 
 
-class Add(HiPrim):
+class Add(_Differentiable):
     """Add two unitful arrays. Their units must match."""
 
     def __init__(self, x_aval: Any, y_aval: Any) -> None:
@@ -465,7 +488,7 @@ class Add(HiPrim):
         return add(x, y), spec
 
 
-class Mul(HiPrim):
+class Mul(_Differentiable):
     """Multiply two unitful arrays, or one and a plain array."""
 
     def __init__(self, x_aval: Any, y_aval: Any) -> None:
@@ -500,12 +523,25 @@ class Mul(HiPrim):
         # exactly the cotangent units each input's type asks for.
         return (_matching_ct(x_aval, mul(g, y)), _matching_ct(y_aval, mul(x, g)))
 
+    def transpose(self, out_ct: Any, *maybe_accums: Any) -> None:
+        # Linear in exactly one operand; the other arrives as a plain value.
+        x, y = maybe_accums
+        g = instantiate_zeros(out_ct)
+        x_aval, y_aval = self.in_avals
+        if isinstance(x, ad.GradAccum) and not isinstance(y, ad.GradAccum):
+            x.accum(_matching_ct(x_aval, mul(g, y)))
+        elif isinstance(y, ad.GradAccum) and not isinstance(x, ad.GradAccum):
+            y.accum(_matching_ct(y_aval, mul(x, g)))
+        else:
+            msg = "`mul` is only linear in one operand."
+            raise NotImplementedError(msg)
+
     def batch(self, axis_data: Any, args: Any, dims: Any) -> Any:
         (x, y), spec = _batched(axis_data.size, args, dims)
         return mul(x, y), spec
 
 
-class IntPow(HiPrim):
+class IntPow(_Differentiable):
     """Raise a unitful array to a static integer power, units included."""
 
     def __init__(self, q_aval: UnitfulArrayTy, y: int) -> None:
@@ -550,7 +586,7 @@ class IntPow(HiPrim):
         return int_pow(q, self.y), spec
 
 
-class Sum(HiPrim):
+class Sum(_Differentiable):
     """Sum a unitful array over `axes`. Units are unchanged."""
 
     def __init__(self, q_aval: UnitfulArrayTy, axes: tuple[int, ...]) -> None:
@@ -584,7 +620,7 @@ class Sum(HiPrim):
         return sum(q, tuple(a + 1 for a in self.axes)), spec
 
 
-class BroadcastInDim(HiPrim):
+class BroadcastInDim(_Differentiable):
     """Broadcast a unitful array to `shape`, as `lax.broadcast_in_dim` does."""
 
     def __init__(

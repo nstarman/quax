@@ -38,7 +38,7 @@ operation is an error rather than a silent loss of units.
 | `jax.vmap` | Requires [`MAPPED`][quax.examples.hijax.MAPPED] as the `in_axes`/`out_axes` entry, and `axis_size` when no plain-array argument is mapped. A per-example scalar combined with a per-example array is broadcast for you |
 | `jax.lax.scan` | Works with a `Unitful` carry, eagerly, under `jit` and under `grad`; no spec needed. Scanning over `Unitful` `xs` needs `length=`. `jax.vmap` of a scan over a `Unitful` carry fails: use `quaxify(vmap(...))` |
 | `jax.jacfwd`, `jax.jacrev`, `jax.hessian` | Not supported on a `Unitful` argument; see the [workaround](../hijax-limits.md#transformations) |
-| `jax.checkpoint`, `jax.linearize` | Not supported: the primitives define `jvp` and `vjp` but not `transpose` or `linearize` |
+| `jax.checkpoint`, `jax.linearize` | Supported; see [limits](../hijax-limits.md) for the JAX versions with caveats |
 | `jax.shard_map`, `jax.device_put` | Not supported: `UnitfulArrayTy` implements no `shard`, `unshard` or `nospec`. The error is an opaque `AttributeError` on JAX 0.10.2 |
 
 ## Limitations

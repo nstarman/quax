@@ -30,14 +30,16 @@ __all__ = (
     "register_hitype",
 )
 
+from collections.abc import Sequence
 from typing import Any, Final
 
 import equinox as eqx
 import jax
 import jax._src.core as jax_core
+import jax.extend.core as jexc
 
 from .._compat import hi_aval, JAX_VERSION
-from .._values import ArrayValue
+from .._values import ArrayValue, Value, ValueLike
 
 
 # ---------------------------------------------------------------------------
@@ -196,12 +198,40 @@ class HiValue(ArrayValue):
         silent downgrade to a plain array. Override if your type would rather
         fall back than fail.
         """
-        msg = (
-            f"Refusing to materialise {type(self).__name__}, which would "
-            "discard what its hijax type carries. Register a rule for this "
-            "primitive, or override `materialise`."
+        raise ValueError(_refusal_message(self))
+
+    @staticmethod
+    def default(
+        primitive: jexc.Primitive,
+        values: Sequence[ValueLike],
+        params: dict[str, Any],
+    ) -> "ValueLike | Sequence[ValueLike]":
+        """The fallback for a primitive with no rule: refuse, naming it.
+
+        Behaves as `quax.Value.default` -- materialise every operand and bind --
+        except that a `HiValue` whose `materialise` is not overridden is refused
+        here, so the error can say which primitive had no rule. A type that
+        overrides `materialise` falls back as usual.
+        """
+        for v in values:
+            if isinstance(v, HiValue) and type(v).materialise is HiValue.materialise:
+                raise ValueError(_refusal_message(v, primitive))
+        return Value.default(primitive, values, params)
+
+
+def _refusal_message(v: "HiValue", primitive: jexc.Primitive | None = None, /) -> str:
+    name = type(v).__name__
+    if primitive is None:
+        return (
+            f"Refusing to materialise {name}, which would discard what its hijax "
+            "type carries. Register a rule for the primitive, or override "
+            "`materialise`."
         )
-        raise ValueError(msg)
+    return (
+        f"Refusing to materialise {name} in `{primitive.name}`, which would "
+        "discard what its hijax type carries. Register a rule for "
+        f"`{primitive.name}`, or override `materialise`."
+    )
 
 
 # ---------------------------------------------------------------------------
