@@ -56,6 +56,8 @@ def register(
     primitive's "default" value), and is otherwise an error. (A
     `functools.partial` or callable object whose annotations cannot be resolved
     when it is registered is registered as is, and must take `**kwargs`.)
+    The parameters are read through `functools.wraps` decorators (such as
+    `jaxtyped` or `jax.jit`), which forward them, from the innermost function.
 
     !!! Example
 
