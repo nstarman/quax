@@ -46,7 +46,7 @@ of each variable, such as `a:u[]{kg}`, is the same in both.
 | `quaxify(jax.vmap(f))` | Works | No spec needed. |
 | `jax.lax.scan` | Works | Under `jit`/`grad` on JAX below 0.11.1 the type needs `mat` (and `vma` on 0.9.x). Scanning over hijax `xs` needs `length=`. `jax.vmap` of a function containing a scan over a hijax carry fails on every JAX; use `quaxify(vmap(...))`. |
 | `jax.jacfwd`, `jax.jacrev`, `jax.hessian` | **Fails** | `Cannot determine dtype of ...`. See the workaround below. |
-| `jax.checkpoint`, `jax.linearize` | **Fails** | The example's `HiPrim`s define `jvp` and `vjp`, not `transpose` (`checkpoint` raises `NotImplementedError ... must implement transpose`) or `lin`/`linearized` (`linearize`). A known limitation of the example, not of `HiValue`: a type whose primitives implement them works. Forward-only `checkpoint` drops the type on JAX 0.10.1 to 0.11.1 (a JAX bug, fixed in 0.12). |
+| `jax.linearize`, `jax.checkpoint` | Works | `linearize` and the transpose that `checkpoint` needs are derived from each primitive's `jvp` and `vjp`. Forward-only `checkpoint` (no `grad`) drops the type on JAX 0.10.1 to 0.11.1 (a JAX bug, fixed in 0.12), and `vmap` of a checkpointed function fails on 0.10.2. |
 | `jax.shard_map`, `jax.device_put` | **Fails** | The example type implements no `shard`, `unshard` or `nospec`. |
 | `jax.grad` *inside* `quaxify` | Runs, but the cotangent is the primal's type | Inside `quaxify`, JAX sees the plain `ShapedArray` that `HiValue.aval()` must report, not the hijax type, so it cannot choose a different cotangent type. Put `grad` *outside* `quaxify`, as in the examples. |
 
