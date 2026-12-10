@@ -279,6 +279,11 @@ def test_an_unregistered_primitive_refuses_to_materialise(length):
         quax.quaxify(jnp.sin)(length)
 
 
+def test_the_refusal_names_the_primitive(length):
+    with pytest.raises(ValueError, match="Refusing to materialise .* in `sin`"):
+        quax.quaxify(jnp.sin)(length)
+
+
 def test_the_unitful_array_is_the_single_pytree_leaf(length):
     """A `Unitful` is a pytree; the hijax value inside it is not."""
     leaves = jax.tree.leaves(length)

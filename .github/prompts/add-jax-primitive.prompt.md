@@ -26,7 +26,7 @@ Register a new JAX primitive handler for the `$input` operation.
 
    - Name the function after the primitive and the types it dispatches on (`add_meters_meters`, `mul_meters_array_like`) — never `def _`, which makes every rule indistinguishable in tracebacks and in plum's ambiguity errors
    - If the type is hijax-backed (a `quax.experimental.hijax.HiValue`, whose single leaf is a `jax.experimental.hijax` value, as in `quax.examples.hijax`), register the hijax function with `quax.register(prim, unwrap=TheValue)`, which unwraps the leaves and generates the rules for every operand combination, adapting parameters where they do not line up — `quax.register(lax.integer_pow_p, unwrap=Unitful)(lambda q, *, y: hi.int_pow(q, y))`. An operation the existing hijax primitives cannot express needs a new `HiPrim` first — see "Quax, hijax, or both" in [skills/quax/SKILL.md](../../skills/quax/SKILL.md)
-   - Keep keyword-only params as `**kw` if the primitive may pass extra args (e.g. `out_dtype` for `mul_p`); an `unwrap=` rule needs only the params it uses
+   - Keep keyword-only params as `**kw` if the primitive may pass extra args (e.g. `out_dtype` for `mul_p`); an `unwrap=` rule may omit params it does not use only if they are `None`: a param the rule does not name and that is not `None` raises
    - Forward unknown kwargs to the underlying JAX op when doing a materialised fallback
 
 4. **Resolve plum ambiguity** — If two rules could both match (e.g. `(MyType, ArrayLike)` and `(ArrayLike, MyType)` overlap when both args are `MyType`), add `precedence=1` to the more specific rule:
