@@ -4,6 +4,8 @@ __all__ = ("register",)
 
 import inspect
 import itertools
+import sys
+import warnings
 from collections.abc import Callable, Sequence
 from typing import Any, cast, TypeAlias
 
@@ -16,6 +18,13 @@ from ._values import _dense, _is_value, CT, Value, ValueLike
 
 
 _rules: dict[jexc.Primitive, plum.Function] = {}
+
+# The rule registered for each (primitive, signature), so that registering a
+# second rule with the same signature -- which plum resolves by silently
+# replacing the first -- can be reported when it happens. Keyed by the user's
+# function, not the method plum holds, because `unwrap=` registers a generated
+# wrapper.
+_registered: dict[jexc.Primitive, dict[plum.Signature, Any]] = {}
 
 # Cache resolved dispatch methods keyed by (primitive, arg-types).
 # Sentinel for "no matching rule; fall through to _default_process".
@@ -86,7 +95,7 @@ def register(
     if unwrap is None:
 
         def _register(rule: CT, /) -> CT:
-            _register_raw(primitive, rule, precedence)
+            _register_raw(primitive, rule, precedence, None, rule)
             return rule
 
     else:
@@ -95,7 +104,7 @@ def register(
             method, combos = _unwrapped(primitive, rule, unwrap)
             for types in combos:
                 signature = plum.Signature(*types, precedence=precedence)
-                _register_raw(primitive, method, precedence, signature)
+                _register_raw(primitive, method, precedence, signature, rule)
             return rule
 
     return _register
@@ -106,9 +115,15 @@ def _register_raw(
     rule: Any,
     precedence: int,
     signature: "plum.Signature | None" = None,
+    origin: Any = None,
     /,
 ) -> None:
-    """Add one plum method for `primitive`, with this signature if given."""
+    """Add one plum method for `primitive`, with this signature if given.
+
+    `origin` is the function the user registered (`rule` itself, unless
+    `unwrap=` generated it), and is what a redefinition is reported against.
+    """
+    _warn_if_redefined(primitive, rule, precedence, signature, origin)
     try:
         existing_rule = _rules[primitive]
     except KeyError:
@@ -130,6 +145,56 @@ def _register_raw(
     # so clearing the whole cache is cheaper than scanning for matching
     # keys and keeps the hot-path lookup at a single dict.get.
     _dispatch_cache.clear()
+
+
+def _warn_if_redefined(
+    primitive: jexc.Primitive,
+    rule: Any,
+    precedence: int,
+    signature: "plum.Signature | None",
+    origin: Any,
+    /,
+) -> None:
+    """Warn when `rule` would replace a rule already registered for `primitive`.
+
+    Plum keeps one method per signature (precedence included), so a second rule
+    with the same signature replaces the first without a word. Registering the
+    same function again (a re-run notebook cell, say) is not reported.
+    """
+    if signature is None:
+        try:
+            signature = plum.Signature.from_callable(rule, precedence=precedence)
+        except Exception:  # noqa: BLE001
+            # An annotation plum cannot resolve yet (a forward reference): plum
+            # will resolve it lazily, and we cannot compare it now.
+            return
+    origin = rule if origin is None else origin
+    seen = _registered.setdefault(primitive, {})
+    previous = seen.get(signature)
+    seen[signature] = origin
+    if previous is None or previous is origin:
+        return
+    msg = (
+        f"{_describe(origin)} replaces {_describe(previous)} as the rule for "
+        f"`{primitive}` with signature {signature}, so the earlier rule will no "
+        "longer be used. A rule is replaced only by one with the same "
+        "signature and `precedence`."
+    )
+    # Point at the first frame outside Quax. Counted rather than fixed because
+    # runtime type checkers (the test suite's jaxtyping import hook, for one)
+    # wrap these functions in frames of their own.
+    frame, level = sys._getframe(), 1
+    while frame is not None and frame.f_globals.get("__name__", "").startswith(
+        (__name__, "beartype", "jaxtyping")
+    ):
+        frame, level = frame.f_back, level + 1
+    warnings.warn(msg, UserWarning, stacklevel=level)
+
+
+def _describe(fn: Any, /) -> str:
+    name = getattr(fn, "__qualname__", None) or repr(fn)
+    module = getattr(fn, "__module__", None)
+    return f"`{module}.{name}`" if module else f"`{name}`"
 
 
 DefaultCallable: TypeAlias = Callable[

@@ -16,6 +16,7 @@ from ._unitful_array import (
     sum as sum,
     to_units as to_units,
     UnitfulArray as UnitfulArray,
+    UnitfulArrayPspec as UnitfulArrayPspec,
     UnitfulArraySpec as UnitfulArraySpec,
     UnitfulArrayTy as UnitfulArrayTy,
     Units as Units,

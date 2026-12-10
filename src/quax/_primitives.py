@@ -9,11 +9,14 @@ import jax
 import jax._src.core as core
 import jax.extend.core as jexc
 import jax.tree_util as jtu
+from jax._src.ad_checkpoint import remat_p
 from jaxtyping import ArrayLike
 
 from ._compat import (
     ClosedJaxpr,
+    hi_aval,
     is_early_inline,
+    JAX_GE_0_12_0,
     jit_p,
     scan_bind_params,
     unpack_scan_args,
@@ -367,3 +370,39 @@ def scan_quax(*args: ArrayValue | ArrayLike, jaxpr, **kwargs: Any) -> Any:
     )
 
     return jtu.tree_unflatten(out_tree, out_flat)
+
+
+@register(remat_p)
+def remat_quax(
+    *args: ArrayValue | ArrayLike,
+    jaxpr: Any,
+    prevent_cse: Any,
+    policy: Any,
+    **kwargs: Any,
+) -> Any:
+    """Quax handler for ``remat_p``, which `jax.checkpoint` binds.
+
+    Quaxifies the checkpointed body and checkpoints that again, so the body is
+    still rematerialised rather than inlined. The other parameter,
+    `differentiated`, is set by JAX's own autodiff rule and so is not passed
+    on: a fresh `jax.checkpoint` sets it again if this is differentiated.
+
+    Before JAX 0.12, `jax.checkpoint` evaluated without `grad` drops a hijax
+    type (a JAX bug), so there a body with a hijax leaf is inlined instead:
+    correct, but not rematerialised.
+    """
+    del kwargs
+    leaves, treedef = jtu.tree_flatten(args)  # remove all Values
+    fn = jexc.jaxpr_as_fun(ClosedJaxpr(jaxpr, ()))
+
+    def quax_fn(*flat: Any) -> Any:
+        body = _Quaxify(fn, True, dynamic=False)
+        return _Quaxify.__call__(body, *jtu.tree_unflatten(treedef, flat))
+
+    if not JAX_GE_0_12_0 and any(hi_aval(x) is not None for x in leaves):
+        return quax_fn(*leaves)
+
+    # `prevent_cse` is a bool, or one per argument from JAX 0.4.36 on.
+    if isinstance(prevent_cse, tuple):
+        prevent_cse = any(prevent_cse)
+    return jax.checkpoint(quax_fn, prevent_cse=prevent_cse, policy=policy)(*leaves)

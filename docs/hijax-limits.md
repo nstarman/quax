@@ -45,10 +45,13 @@ of each variable, such as `a:u[]{kg}`, is the same in both.
 | `jax.vmap` | Works with a spec | Pass the type's spec, e.g. `in_axes=MAPPED, out_axes=MAPPED`, and `axis_size` when no plain array is mapped. The default `in_axes=0` is an error. |
 | `quaxify(jax.vmap(f))` | Works | No spec needed. |
 | `jax.lax.scan` | Works | Under `jit`/`grad` on JAX below 0.11.1 the type needs `mat` (and `vma` on 0.9.x). Scanning over hijax `xs` needs `length=`. `jax.vmap` of a function containing a scan over a hijax carry fails on every JAX; use `quaxify(vmap(...))`. |
-| `jax.jacfwd`, `jax.jacrev`, `jax.hessian` | **Fails** | `Cannot determine dtype of ...`. See the workaround below. |
-| `jax.linearize`, `jax.checkpoint` | Works | `linearize` and the transpose that `checkpoint` needs are derived from each primitive's `jvp` and `vjp`. Forward-only `checkpoint` (no `grad`) drops the type on JAX 0.10.1 to 0.11.1 (a JAX bug, fixed in 0.12), and `vmap` of a checkpointed function fails on 0.10.2. |
-| `jax.shard_map`, `jax.device_put` | **Fails** | The example type implements no `shard`, `unshard` or `nospec`. |
-| `jax.grad` *inside* `quaxify` | Runs, but the cotangent is the primal's type | Inside `quaxify`, JAX sees the plain `ShapedArray` that `HiValue.aval()` must report, not the hijax type, so it cannot choose a different cotangent type. Put `grad` *outside* `quaxify`, as in the examples. |
+| `jax.jacfwd`, `jax.jacrev`, `jax.hessian` | **Fails** | `Cannot determine dtype of ...`. JAX builds the Jacobian's basis from each leaf's dtype and maps it with integer `vmap` axes, neither of which a hijax type has ([jax#39701](https://github.com/jax-ml/jax/issues/39701)). See the workaround below. |
+| `jax.linearize`, `jax.checkpoint` | Works | `linearize` and the transpose that `checkpoint` needs are derived from each primitive's `jvp` and `vjp`. Forward-only `checkpoint` (no `grad`) on a hijax argument drops the type on JAX 0.10.1 to 0.11.1, a JAX bug fixed in 0.12. |
+| `quaxify(jax.checkpoint(f))` | Works | On every tested JAX, under `jit` and `grad`. On JAX below 0.12 the body is inlined rather than rematerialised, to avoid the bug above. |
+| `jax.vmap` of a checkpointed function | **Fails** | On every tested JAX, with `Store empty`: JAX's batching rule for `checkpoint` assumes an integer batch axis, which a hijax output does not have. A JAX bug. Use `quaxify(jax.vmap(jax.checkpoint(f)))`, which batches plain arrays. |
+| `jax.shard_map` | Works under `jit` | Pass a `UnitfulArrayPspec(P(...))` as the spec, and shard the array *before* wrapping it: JAX checks a plain argument against its spec but not a hijax one, and a mismatch surfaces as an XLA verifier error. Outside `jit`, JAX's eager `shard_map` fails on any hijax spec (`no attribute 'partitions'`). `grad` inside and across the `shard_map` works. `jax.sharding.reshard` needs JAX 0.12. |
+| `jax.device_put` | **Fails** | JAX refuses every hijax value ("does not yet support values of hijax type"). Put the array on its devices before wrapping it. |
+| `jax.grad` *inside* `quaxify` | Works; the cotangent is the primal's type | Inside `quaxify`, JAX sees the plain `ShapedArray` that `HiValue.aval()` must report, so `grad` seeds the output with a plain `1.0` and the cotangent comes out in the primal's units. Put `grad` *outside* `quaxify` for the hijax cotangent type, or call `jax.vjp` inside it with a cotangent of the output's cotangent type. |
 
 **Workaround for Jacobians.** The limit is on a hijax *argument*. Build the hijax
 value inside the function from a plain array and differentiate that:
@@ -78,8 +81,8 @@ consequences are the price of the combination.
 
 | | |
 |---|---|
-| `jax.tree.leaves`, `jax.tree.map` | The hijax value is one leaf, and `tree.map(lambda z: z * 0.1, v)` fails: arithmetic on it is not defined. |
-| Optax | Fails for the same reason (`float * UnitfulArray`, `zeros_like`). |
+| `jax.tree.leaves`, `jax.tree.map` | The hijax value is one leaf. The example type defines `+`, `-`, `*` and negation on it, eagerly and under a trace, so `tree.map(lambda z: 0.1 * z, v)` works and keeps the units. |
+| Optax | Transformations that only scale, such as `optax.sgd`'s update, work. `optax.apply_updates` then adds a per-length gradient to a length, which the type rejects as a units error: that is the hijax cotangent type doing its job. Optimisers whose state is built with `jnp.zeros_like` (Adam) fail. |
 | `eqx.filter_jit` | Raises `Non-hashable static arguments`: the leaf is not an array, so it is treated as static. Use `jax.jit`. |
 | `eqx.filter_grad` | **Silently returns an empty gradient**, since there is no array leaf to differentiate. Use `jax.grad`. |
 | A hijax value inside an `eqx.Module` | Works under plain `jax.grad`, not under `eqx.filter_*`. |
@@ -94,7 +97,8 @@ pytree version of your type is the better choice; see
   `<primitive>`", naming the primitive. `quaxify(jax.grad(f))` on a hijax
   value fails on `add_any`, and mixed dtypes fail on `convert_element_type`.
 - Registering a function with no positional parameters is refused. Registering
-  the same primitive for the same class twice silently replaces the first rule.
+  a second rule with the same signature and precedence for a primitive replaces
+  the first, and warns where it happens.
 - Broadcasting in the example is limited to a scalar against an array. A scalar
   operand under `vmap` is broadcast to its peers' shape for you.
 

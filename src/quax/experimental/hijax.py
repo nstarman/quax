@@ -22,6 +22,7 @@ so that a rename upstream is absorbed here rather than in your code.
 __all__ = (
     "HIJAX_FLOOR",
     "HiPrim",
+    "HiPspec",
     "HiType",
     "HiValue",
     "MappingSpec",
@@ -37,8 +38,10 @@ import equinox as eqx
 import jax
 import jax._src.core as jax_core
 import jax.extend.core as jexc
+from jax._src.ad_util import add_jaxvals_p
 
 from .._compat import hi_aval, JAX_VERSION
+from .._dispatch import register
 from .._values import ArrayValue, Value, ValueLike
 
 
@@ -94,6 +97,7 @@ def _resolve(*names: str) -> Any:
 
 
 HiPrim: Any = _resolve("HiPrim", "VJPHiPrimitive")
+HiPspec: Any = _resolve("HiPspec")
 HiType: Any = _resolve("HiType")
 MappingSpec: Any = _resolve("MappingSpec")
 ShapedArray: Any = _resolve("ShapedArray")
@@ -104,6 +108,7 @@ _MISSING = [
     name
     for name, obj in [
         ("HiPrim/VJPHiPrimitive", HiPrim),
+        ("HiPspec", HiPspec),
         ("HiType", HiType),
         ("MappingSpec", MappingSpec),
         ("ShapedArray", ShapedArray),
@@ -248,3 +253,21 @@ def _rewrap(cls: type[HiValue], args: tuple[Any, ...], leaf: Any, /) -> HiValue:
     """
     template = next(a for a in args if isinstance(a, cls))
     return eqx.tree_at(lambda v: v.leaf, template, leaf)
+
+
+# ---------------------------------------------------------------------------
+# Rules every hi value gets
+# ---------------------------------------------------------------------------
+
+
+@register(add_jaxvals_p)
+def add_any_hivalue_hivalue(x: HiValue, y: HiValue, /) -> HiValue:
+    """Accumulate two cotangents, with the hi type's own `vspace_add`.
+
+    `jax.grad` *inside* `quaxify` sums the cotangents of a value used more than
+    once with `add_any`, which reaches Quax because the cotangents are
+    `HiValue`s. The hi type already says how to add two of its values, since
+    hijax's own autodiff needs the same thing.
+    """
+    leaf = jax.typeof(x.leaf).vspace_add(x.leaf, y.leaf)
+    return _rewrap(type(x), (x, y), leaf)

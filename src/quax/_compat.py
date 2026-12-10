@@ -39,6 +39,7 @@ JAX_GE_0_9_2: Final = JAX_VERSION >= Version("0.9.2")
 JAX_GE_0_10_1: Final = JAX_VERSION >= Version("0.10.1")
 JAX_GE_0_10_2: Final = JAX_VERSION >= Version("0.10.2")
 JAX_GE_0_11_0: Final = JAX_VERSION >= Version("0.11.0")
+JAX_GE_0_12_0: Final = JAX_VERSION >= Version("0.12.0")
 
 # beartype 0.23 made `is_subhint(Any, T)` true for every `T`. plum < 2.10 ranks
 # methods with it, so an unannotated rule silently outranks a typed one and

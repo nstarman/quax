@@ -329,3 +329,98 @@ def test_grad_through_checkpoint_matches_grad(no_tracer_leak_check):
     got = jax.grad(jax.checkpoint(_energy), (0, 1))(a, b)
     for e, g in zip(expected, got, strict=True):
         assert jnp.allclose(e, g)
+
+
+# ---------------------------------------------------------------------------
+# Lifted limitations
+# ---------------------------------------------------------------------------
+
+
+def test_grad_inside_quaxify_runs(length):
+    """`add_any` on two cotangents goes through the type's `vspace_add`.
+
+    The cotangent has the primal's units: inside `quaxify`, `grad` seeds the
+    output with a plain `1.0` because it sees a plain array type.
+    """
+    out = quax.quaxify(jax.grad(lambda a: jnp.sum(a * a)))(length)
+
+    assert out.units == METERS
+    assert jnp.array_equal(out.array, 2 * length.array)
+
+
+def test_vjp_inside_quaxify_with_a_typed_cotangent(length):
+    """Seeding `vjp` with the output's cotangent type gives the inverse units."""
+    seed = Unitful(jnp.asarray(1.0), {meters: -2})
+
+    out = quax.quaxify(lambda a, c: jax.vjp(lambda v: jnp.sum(v * v), a)[1](c)[0])(
+        length, seed
+    )
+
+    assert out.units == PER_METER
+
+
+def test_checkpoint_inside_quaxify_keeps_the_type(no_tracer_leak_check, length):
+    f = quax.quaxify(jax.checkpoint(lambda a: a * a))
+    for g in (f, jax.jit(f)):
+        assert jax.typeof(g(length).leaf).units == ((meters, 2),)
+
+
+def test_grad_of_checkpoint_inside_quaxify(no_tracer_leak_check, length):
+    body = quax.quaxify(jax.checkpoint(lambda a: jnp.sum(a * a)))
+
+    grad = jax.grad(lambda v: body(v).array)(length)
+
+    assert grad.units == PER_METER
+    assert jnp.array_equal(grad.array, 2 * length.array)
+
+
+def test_vmap_of_checkpoint_inside_quaxify(no_tracer_leak_check, length):
+    """The workaround for JAX's `remat` batching rule: put `vmap` inside."""
+    out = quax.quaxify(jax.vmap(jax.checkpoint(lambda a: a * a)))(length)
+    assert out.units == ((meters, 2),)
+
+
+@pytest.mark.parametrize("jit", [False, True])
+def test_tree_map_arithmetic_on_the_leaf(no_tracer_leak_check, length, jit):
+    def scale(tree):
+        return jax.tree.map(lambda z: 0.5 * z - z * 2 + (-z), tree)
+
+    out = (jax.jit(scale) if jit else scale)(length)
+
+    assert isinstance(out, Unitful)
+    assert out.units == METERS
+    assert jnp.allclose(out.array, -2.5 * length.array)
+
+
+def test_tree_map_arithmetic_still_checks_units(length):
+    """An SGD step on a length with a per-length gradient is a unit error."""
+    grad = jax.grad(_sum_of_squares)(length)
+    with pytest.raises(TypeError, match="units differ"):
+        jax.tree.map(lambda p, g: p - 0.1 * g, length, grad)
+
+
+def test_shard_map_under_jit(no_tracer_leak_check):
+    from jax.sharding import NamedSharding, PartitionSpec as P
+
+    from quax.examples.hijax import UnitfulArrayPspec
+
+    mesh = jax.make_mesh((len(jax.devices()),), ("i",))
+    spec = UnitfulArrayPspec(P("i"))
+    n = 2 * len(jax.devices())
+    x = Unitful(
+        jax.device_put(jnp.arange(float(n)), NamedSharding(mesh, P("i"))), meters
+    )
+    square = jax.jit(
+        jax.shard_map(
+            quax.quaxify(lambda a: a * a), mesh=mesh, in_specs=spec, out_specs=spec
+        )
+    )
+
+    out = square(x)
+    assert out.units == ((meters, 2),)
+    assert out.leaf.array.sharding.spec == P("i")
+
+    with jax.set_mesh(mesh):
+        grad = jax.grad(lambda v: quax.quaxify(jnp.sum)(square(v)).array)(x)
+    assert grad.units == PER_METER
+    assert jnp.allclose(grad.array, 2 * x.array)

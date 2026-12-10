@@ -181,3 +181,72 @@ def test_an_operand_name_is_never_a_param():
 def test_unwrap_of_a_builtin_names_the_fix():
     with pytest.raises(TypeError, match="lambda that names them"):
         quax.register(_fresh("test_builtin"), unwrap=_Unwrapping)(max)
+
+
+# ---------------------------------------------------------------------------
+# Redefinition
+# ---------------------------------------------------------------------------
+
+
+def test_replacing_a_rule_warns_at_the_registration():
+    """Plum keeps one rule per signature; the replacement used to be silent."""
+    primitive = _fresh("test_replace")
+
+    @quax.register(primitive)
+    def first_boxed(x: Boxed) -> Any:
+        return "first"
+
+    with pytest.warns(
+        UserWarning, match=r"second_boxed.* replaces .*first_boxed"
+    ) as rec:
+
+        @quax.register(primitive)
+        def second_boxed(x: Boxed) -> Any:
+            return "second"
+
+    assert rec[0].filename == __file__  # points at the user's registration
+    (method,) = quax._dispatch._rules[primitive].methods
+    assert method.implementation is second_boxed
+
+
+def test_registering_the_same_function_again_is_quiet(recwarn):
+    """Re-running a notebook cell, say, should not warn."""
+    primitive = _fresh("test_same_again")
+
+    def again_boxed(x: Boxed) -> Any:
+        return x
+
+    quax.register(primitive)(again_boxed)
+    quax.register(primitive)(again_boxed)
+
+    assert not recwarn.list
+
+
+def test_a_different_precedence_is_not_a_replacement(recwarn):
+    primitive = _fresh("test_precedence")
+
+    @quax.register(primitive)
+    def low_boxed(x: Boxed) -> Any:
+        return x
+
+    @quax.register(primitive, precedence=1)
+    def high_boxed(x: Boxed) -> Any:
+        return x
+
+    assert not recwarn.list
+    assert len(quax._dispatch._rules[primitive].methods) == 2
+
+
+def test_replacing_an_unwrapped_rule_warns():
+    """`unwrap=` generates its methods, so it is reported against the user's rule."""
+    primitive = _fresh("test_replace_unwrap")
+
+    def first(x, y):
+        return x + y
+
+    def second(x, y):
+        return x * y
+
+    quax.register(primitive, unwrap=_Unwrapping)(first)
+    with pytest.warns(UserWarning, match=r"second.* replaces .*first"):
+        quax.register(primitive, unwrap=_Unwrapping)(second)
