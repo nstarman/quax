@@ -310,13 +310,15 @@ def _filtering(
             # first dispatch, into `unwrapped`'s own dict, so that plum
             # resolving a quoted hint in it is seen through `__wrapped__` too.
             def annotate(format: int, /) -> dict[str, Any]:
-                import annotationlib
+                import annotationlib  # pyright: ignore[reportMissingImports]
 
                 if format == annotationlib.Format.VALUE:
                     return unwrapped.__annotations__
                 if format == annotationlib.Format.VALUE_WITH_FAKE_GLOBALS:
                     raise NotImplementedError
-                return annotationlib.get_annotations(unwrapped, format=format)
+                return annotationlib.get_annotations(
+                    unwrapped, format=annotationlib.Format(format)
+                )
 
             rule.__annotate__ = annotate  # type: ignore[attr-defined]
         rule.__wrapped__ = fn  # type: ignore[attr-defined]
