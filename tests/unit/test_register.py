@@ -473,3 +473,46 @@ def test_partial_of_jit_wrapped_rule_is_filtered(recwarn):
     out = quax.quaxify(lambda a: a.sum())(Z(jnp.arange(3.0)))
     assert isinstance(out, Z)
     assert out.x == 3.0
+
+
+def test_jit_of_partial_and_annotated_partial_rules_are_filtered():
+    """`jax.jit(partial(rule))` is filtered, and keeps `Annotated` hints."""
+    import functools
+    import warnings
+    from typing import Annotated
+
+    import jax
+    import jax.numpy as jnp
+    from jax import lax
+
+    import quax
+    from quax._dispatch import _filtering
+
+    class Z3(quax.ArrayValue):
+        x: jax.Array
+
+        def aval(self):
+            return jax.core.ShapedArray(self.x.shape, self.x.dtype)
+
+        def materialise(self):
+            return self.x
+
+    def r(x: Z3, *, axes, k=None):
+        return Z3(jnp.sum(x.x, axis=axes))
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        quax.register(lax.reduce_sum_p)(
+            jax.jit(functools.partial(r, k=1), static_argnames="axes")
+        )
+    out = quax.quaxify(lambda a: a.sum())(Z3(jnp.arange(3.0)))
+    assert isinstance(out, Z3)
+    assert out.x == 3.0
+
+    Tagged = Annotated[Z3, "tag"]
+
+    def s(x: Tagged, *, k=None):
+        return x
+
+    wrapped = _filtering(functools.partial(s, k=1), lambda p: p)
+    assert wrapped.__annotations__["x"] == Tagged

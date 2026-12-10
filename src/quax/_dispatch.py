@@ -301,16 +301,24 @@ def _filtering(
             rule.__annotate__ = unwrapped.__annotate__  # type: ignore[attr-defined]
         rule.__wrapped__ = fn  # type: ignore[attr-defined]
         return rule
-    if isinstance(fn, functools.partial):
-        base = fn.func
-    else:
-        base = getattr(type(fn), "__call__", None)
-    base = inspect.unwrap(base) if base is not None else base  # jit-wrapped
-    base = getattr(base, "__func__", base)  # a partial of a method
+    # The function whose annotations to resolve: through partials, jit
+    # wrappers, bound methods and callable objects, in any nesting.
+    base: Any = unwrapped
+    for _ in range(16):
+        if isinstance(base, functools.partial):
+            base = base.func
+        elif inspect.ismethod(base):
+            base = base.__func__
+        elif inspect.isfunction(base) or not callable(base):
+            break
+        elif hasattr(base, "__wrapped__"):
+            base = inspect.unwrap(base)
+        else:
+            base = type(base).__call__
     try:
         if not inspect.isfunction(base):
             raise TypeError  # noqa: TRY301
-        hints = typing.get_type_hints(base)
+        hints = typing.get_type_hints(base, include_extras=True)
     except Exception:  # not introspectable, or a forward reference not yet defined
         import warnings
 
@@ -336,7 +344,9 @@ def _filtering(
         if p.annotation is not p.empty
     }
     rule.__name__ = rule.__qualname__ = (
-        base.__name__ if isinstance(fn, functools.partial) else type(fn).__name__
+        base.__name__
+        if isinstance(unwrapped, functools.partial)
+        else type(unwrapped).__name__
     )
     rule.__module__ = base.__module__
     return rule
