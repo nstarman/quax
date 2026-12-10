@@ -284,11 +284,19 @@ def _filtering(
     def rule(*args: Any, **params: Any) -> Any:
         return fn(*args, **keep(params))
 
-    if inspect.isfunction(fn) or inspect.ismethod(fn):
-        base = fn.__func__ if inspect.ismethod(fn) else fn
+    # Through `functools.wraps`-style wrappers (`jax.jit`, `eqx.filter_jit`).
+    unwrapped = inspect.unwrap(fn)
+    if inspect.ismethod(unwrapped):
+        unwrapped = unwrapped.__func__
+    if inspect.isfunction(unwrapped):
         for attr in ("__name__", "__qualname__", "__module__", "__doc__"):
-            setattr(rule, attr, getattr(base, attr))
-        rule.__annotations__ = base.__annotations__
+            setattr(rule, attr, getattr(unwrapped, attr))
+        try:
+            rule.__annotations__ = unwrapped.__annotations__
+        except NameError:
+            # Python 3.14 (PEP 649), an unquoted forward reference: evaluate it
+            # lazily, in `unwrapped`'s globals, at first dispatch.
+            rule.__annotate__ = unwrapped.__annotate__  # type: ignore[attr-defined]
         rule.__wrapped__ = fn  # type: ignore[attr-defined]
         return rule
     if isinstance(fn, functools.partial):

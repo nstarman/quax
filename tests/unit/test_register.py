@@ -366,13 +366,13 @@ def test_an_unquoted_forward_reference_rule(tmp_path, monkeypatch):
         "import equinox as eqx, jax, jax.numpy as jnp, quax, sys\n"
         "from jax import lax\n"
         "if sys.version_info >= (3, 14):\n"
-        "    @quax.register(lax.neg_p)\n"
-        "    def neg_later(x: Later3) -> Later3:\n"
-        "        return Later3(-x.array)\n"
+        "    @quax.register(lax.mul_p)\n"
+        "    def mul_later(x: Later3, y: Later3) -> Later3:\n"
+        "        return Later3(x.array * y.array)\n"
         "else:\n"
-        "    @quax.register(lax.neg_p)\n"
-        "    def neg_later(x: 'Later3') -> 'Later3':\n"
-        "        return Later3(-x.array)\n"
+        "    @quax.register(lax.mul_p)\n"
+        "    def mul_later(x: 'Later3', y: 'Later3') -> 'Later3':\n"
+        "        return Later3(x.array * y.array)\n"
         "class Later3(quax.ArrayValue):\n"
         "    array: jax.Array = eqx.field(converter=jnp.asarray)\n"
         "    def materialise(self): return self.array\n"
@@ -382,5 +382,20 @@ def test_an_unquoted_forward_reference_rule(tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(str(tmp_path))
     import unquoted_mod  # type: ignore[import-not-found]
 
-    out = quax.quaxify(lambda a: -a)(unquoted_mod.Later3(1.0))
-    assert float(out.array) == -1.0
+    later = unquoted_mod.Later3
+    # Also gets only the params it names: `mul_p` may pass `out_dtype=None`.
+    out = quax.quaxify(lambda a, b: a * b)(later(2.0), later(3.0))
+    assert float(out.array) == 6.0
+
+
+def test_a_jit_wrapped_rule_is_filtered():
+    primitive = _fresh("test_jitted")
+
+    @quax.register(primitive)
+    @jax.jit
+    def jitted_boxed(x: Boxed) -> Any:
+        return x
+
+    (method,) = quax._dispatch._rules[primitive].methods
+    out = method.implementation(Boxed(1.0), out_dtype=None)
+    assert isinstance(out, Boxed)
