@@ -357,3 +357,30 @@ def test_an_operand_name_is_never_a_param():
 def test_unwrap_of_a_builtin_names_the_fix():
     with pytest.raises(TypeError, match="lambda that names them"):
         quax.register(_fresh("test_builtin"), unwrap=_Unwrapping)(max)
+
+
+def test_an_unquoted_forward_reference_rule(tmp_path, monkeypatch):
+    """On Python 3.14 (PEP 649) reading such annotations early would raise."""
+    module = tmp_path / "unquoted_mod.py"
+    module.write_text(
+        "import equinox as eqx, jax, jax.numpy as jnp, quax, sys\n"
+        "from jax import lax\n"
+        "if sys.version_info >= (3, 14):\n"
+        "    @quax.register(lax.neg_p)\n"
+        "    def neg_later(x: Later3) -> Later3:\n"
+        "        return Later3(-x.array)\n"
+        "else:\n"
+        "    @quax.register(lax.neg_p)\n"
+        "    def neg_later(x: 'Later3') -> 'Later3':\n"
+        "        return Later3(-x.array)\n"
+        "class Later3(quax.ArrayValue):\n"
+        "    array: jax.Array = eqx.field(converter=jnp.asarray)\n"
+        "    def materialise(self): return self.array\n"
+        "    def aval(self):\n"
+        "        return jax.core.ShapedArray(self.array.shape, self.array.dtype)\n"
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    import unquoted_mod  # type: ignore[import-not-found]
+
+    out = quax.quaxify(lambda a: -a)(unquoted_mod.Later3(1.0))
+    assert float(out.array) == -1.0

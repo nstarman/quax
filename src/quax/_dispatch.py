@@ -5,6 +5,7 @@ __all__ = ("register",)
 import functools
 import inspect
 import itertools
+import sys
 import typing
 from collections.abc import Callable, Sequence
 from typing import Any, cast, TypeAlias
@@ -48,7 +49,7 @@ def register(
 
     Keyword arguments are the parameters for this primitive, as passed to
     `prim.bind(... **params)`. A rule receives only the parameters it names
-    (keyword-only or positional-or-keyword), or all of them if it takes
+    (keyword-only, or positional-or-keyword with a default), or all of them if it takes
     `**kwargs`. Primitives pass parameters a rule rarely needs (`mul_p` passes
     `out_dtype`), and JAX adds new ones between releases, so a rule need not
     accept them; an unnamed param is dropped only when it is `None` (a
@@ -221,12 +222,28 @@ def _filter(
     return keep
 
 
+def _signature(fn: Callable[..., Any], /) -> inspect.Signature:
+    """`inspect.signature`, leaving unresolvable annotations unevaluated.
+
+    From Python 3.14 (PEP 649) reading a signature evaluates annotations, so a
+    forward reference to a class defined later in the module would raise.
+    """
+    if sys.version_info >= (3, 14):
+        import annotationlib  # pyright: ignore[reportMissingImports]
+
+        return inspect.signature(
+            fn,
+            annotation_format=annotationlib.Format.FORWARDREF,  # pyright: ignore
+        )
+    return inspect.signature(fn)
+
+
 def _methods(
     primitive: jexc.Primitive, fn: Any, unwrap: "type[Value] | None", /
 ) -> list[Any]:
     """The plum methods to register for one rule."""
     try:
-        sig = inspect.signature(fn)
+        sig = _signature(fn)
     except (TypeError, ValueError) as err:  # e.g. a builtin
         if unwrap is not None:
             msg = (
@@ -238,7 +255,15 @@ def _methods(
         return [fn]
     keep = _filter(fn, sig)
     if unwrap is None:
-        return [fn if keep is None else _filtering(fn, keep)]
+        if keep is None:
+            return [fn]
+        try:
+            return [_filtering(fn, keep)]
+        except NameError:
+            # Python 3.14: a forward reference that cannot be evaluated yet.
+            # Register `fn` as is, as before params were filtered; plum resolves
+            # its annotations on first dispatch.
+            return [fn]
     return _unwrapped(primitive, fn, sig, unwrap, keep)
 
 
