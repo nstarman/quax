@@ -18,6 +18,7 @@ from typing import Any
 
 import jax
 import jax.lax as lax
+from jax._src import core as jax_core
 
 import quax
 from quax.experimental.hijax import HiValue
@@ -113,6 +114,11 @@ quax.register(lax.integer_pow_p, unwrap=Unitful)(lambda q, *, y, **kw: hi.int_po
 # `**kw` absorbs the params that do not affect units.
 quax.register(lax.reduce_sum_p, unwrap=Unitful)(
     lambda q, *, axes, **kw: hi.sum(q, axes)
+)
+# `jnp` inserts `pvary` to make a replicated operand vary over the same
+# `shard_map` axes as the other operand.
+quax.register(jax_core.pvary_p, unwrap=Unitful)(
+    lambda q, *, axes: hi.pcast_varying(q, frozenset(axes))
 )
 quax.register(lax.broadcast_in_dim_p, unwrap=Unitful)(
     lambda q, *, shape, broadcast_dimensions, sharding=None, **kw: hi.broadcast_in_dim(

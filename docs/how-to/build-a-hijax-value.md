@@ -361,3 +361,8 @@ Quax's:
 - To use your type under `jax.shard_map`, implement `shard`, `unshard`, `nospec`
   and a `sharding` property on it, and a `HiPspec` for its specs;
   `UnitfulArrayTy` and `UnitfulArrayPspec` in `quax.examples.hijax` show how.
+  Keep the wrapped array's type (its sharding and the mesh axes it varies over)
+  in your type and in its equality, since JAX caches traces by type; check
+  replication in `unshard`, since JAX checks only a plain `PartitionSpec`; and
+  register a rule for `pvary` so that `jnp` can mix your value with a varying
+  plain array.

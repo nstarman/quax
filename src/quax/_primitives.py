@@ -418,6 +418,9 @@ def remat_quax(
         fn = jexc.jaxpr_as_fun(ClosedJaxpr(jaxpr, ()))
         return _Quaxify(fn, True, dynamic=False)(*args)
 
+    if not any(_is_value(x) for x in args):  # nothing to quaxify
+        return remat_p.bind(*args, jaxpr=jaxpr, prevent_cse=prevent_cse, **params)
+
     key = (id(jaxpr), treedef, tuple(_remat_key_type(x) for x in leaves))
     entry = _remat_quax_cache.get(key)
     if entry is None:

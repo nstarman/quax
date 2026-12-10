@@ -1,7 +1,5 @@
 """`jax.checkpoint` *inside* `quaxify`: the `remat_p` rule."""
 
-import dataclasses
-
 import jax
 import jax.numpy as jnp
 import pytest
@@ -91,14 +89,19 @@ def test_differentiated_is_passed_through():
     assert True in flags
 
 
-def test_the_cache_key_tells_apart_types_that_differ_only_in_lo():
-    """`UnitfulArrayTy` ignores its lo type in `==`; the traced body does not."""
+def test_the_cache_key_includes_a_hi_types_lo_types():
+    """A hi type need not compare its lo types; the traced body depends on them."""
     hijax = pytest.importorskip("quax.examples.hijax")
     from quax._primitives import _remat_key_type
 
     q = hijax.wrap(jnp.ones(3), ())
     ty = jax.typeof(q)
-    other = dataclasses.replace(ty, lo=ty._lo.update(weak_type=True))
 
-    assert other == ty  # same hi type
-    assert (ty, tuple(other.lo_ty())) != _remat_key_type(q)
+    assert _remat_key_type(q) == (ty, tuple(ty.lo_ty()))
+
+
+def test_checkpoint_of_plain_arrays_is_bound_as_is():
+    f = quax.quaxify(jax.checkpoint(lambda a, b: a * b))
+    jaxpr = jax.make_jaxpr(f)(jnp.ones(3), jnp.ones(3))
+    (eqn,) = _remat_eqns(jaxpr)
+    assert len(eqn.invars) == 2  # no consts added by a re-trace

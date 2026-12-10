@@ -371,3 +371,15 @@ def test_a_replacement_raised_as_an_error_leaves_the_record_consistent():
     # plum now holds `second_err`, and so does Quax's record.
     with pytest.warns(UserWarning, match=r"first_err.* replaces .*second_err"):
         quax.register(primitive)(first_err)
+
+
+def test_bound_methods_of_different_instances_warn():
+    primitive = _fresh("test_bound")
+
+    class Rules:
+        def rule(self, x: Boxed) -> Any:
+            return self
+
+    quax.register(primitive)(Rules().rule)
+    with pytest.warns(UserWarning, match="replaces"):
+        quax.register(primitive)(Rules().rule)

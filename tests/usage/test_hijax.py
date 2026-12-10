@@ -529,3 +529,137 @@ def test_subtracting_a_python_scalar_keeps_the_array_dtype(no_tracer_leak_check,
     assert jax.typeof(out).dtype == jnp.float16
     assert hijax.unwrap(out).dtype == jnp.float16
     assert mixed.dtype == jnp.float32
+
+
+def _mesh_and_values():
+    from jax.sharding import NamedSharding, PartitionSpec as P
+
+    n = len(jax.devices())
+    mesh = jax.make_mesh((n,), ("i",))
+    x = hijax.wrap(
+        jax.device_put(jnp.arange(2.0 * n), NamedSharding(mesh, P("i"))), meters
+    )
+    y = hijax.wrap(jax.device_put(jnp.arange(2.0), NamedSharding(mesh, P())), meters)
+    return mesh, x, y
+
+
+def test_a_jit_trace_is_not_reused_across_varying_axes(no_tracer_leak_check):
+    """A replicated and a varying value of one shape are different types."""
+    from jax.sharding import PartitionSpec as P
+
+    from quax.examples.hijax import UnitfulArrayPspec
+
+    mesh, x, y = _mesh_and_values()
+    square = jax.jit(lambda q: hijax.mul(q, q))
+    seen = []
+
+    def body(x, y):
+        a, b = square(y), square(x)  # replicated first, then varying
+        seen.append((jax.typeof(a).mat.varying, jax.typeof(b).mat.varying))
+        return hijax.unwrap(b), hijax.unwrap(a)
+
+    specs = (UnitfulArrayPspec(P("i")), UnitfulArrayPspec(P()))
+    jax.jit(jax.shard_map(body, mesh=mesh, in_specs=specs, out_specs=(P("i"), P())))(
+        x, y
+    )
+
+    assert seen == [(frozenset(), frozenset({"i"}))]
+
+
+def test_vmap_inside_shard_map_keeps_the_varying_axes(no_tracer_leak_check):
+    from jax.sharding import PartitionSpec as P
+
+    from quax.examples.hijax import UnitfulArrayPspec
+
+    mesh, x, _ = _mesh_and_values()
+    seen = []
+
+    def body(x):
+        def row(r):
+            seen.append(jax.typeof(r).mat.varying)
+            return hijax.mul(r, r)
+
+        return hijax.unwrap(
+            jax.vmap(row, in_axes=MAPPED, out_axes=MAPPED, axis_size=2)(x)
+        )
+
+    jax.jit(
+        jax.shard_map(
+            body, mesh=mesh, in_specs=UnitfulArrayPspec(P("i")), out_specs=P("i")
+        )
+    )(x)
+
+    assert seen == [frozenset({"i"})]
+
+
+def test_a_hijax_output_is_checked_against_its_out_spec(no_tracer_leak_check):
+    """JAX checks only plain `PartitionSpec`s, so the type checks its own."""
+    from jax.sharding import PartitionSpec as P
+
+    from quax.examples.hijax import UnitfulArrayPspec
+
+    mesh, x, _ = _mesh_and_values()
+    f = jax.jit(
+        jax.shard_map(
+            lambda x: x,
+            mesh=mesh,
+            in_specs=UnitfulArrayPspec(P("i")),
+            out_specs=UnitfulArrayPspec(P()),
+        )
+    )
+    with pytest.raises(ValueError, match="require replication"):
+        f(x)
+
+
+def test_a_plain_partition_spec_is_refused_with_a_hint(no_tracer_leak_check):
+    from jax.sharding import PartitionSpec as P
+
+    mesh, x, _ = _mesh_and_values()
+    f = jax.jit(
+        jax.shard_map(lambda x: x, mesh=mesh, in_specs=P("i"), out_specs=P("i"))
+    )
+    with pytest.raises(TypeError, match="UnitfulArrayPspec"):
+        f(x)
+
+
+def test_a_quaxified_value_meets_a_varying_plain_array(no_tracer_leak_check):
+    """`jnp` casts the replicated `Unitful` to varying with `pvary`."""
+    from jax.sharding import NamedSharding, PartitionSpec as P
+
+    from quax.examples.hijax import UnitfulArrayPspec
+
+    n = len(jax.devices())
+    mesh = jax.make_mesh((n,), ("i",))
+    c = jax.device_put(jnp.arange(2.0 * n), NamedSharding(mesh, P("i")))
+    a = jax.device_put(jnp.ones(2), NamedSharding(mesh, P()))
+    f = jax.jit(
+        jax.shard_map(
+            quax.quaxify(lambda a, c: a * c),
+            mesh=mesh,
+            in_specs=(UnitfulArrayPspec(P()), P("i")),
+            out_specs=UnitfulArrayPspec(P("i")),
+        )
+    )
+
+    out = f(Unitful(a, meters), c)
+    with jax.set_mesh(mesh):
+        grad = jax.grad(
+            lambda v: quax.quaxify(jnp.sum)(f(Unitful(v, meters), c)).array
+        )(a)
+
+    assert out.units == ((meters, 1),)
+    assert jnp.allclose(out.array, c)
+    assert jnp.allclose(grad, jnp.arange(2.0 * n).reshape(n, 2).sum(0))
+
+
+def test_a_weakly_typed_array_inside_keeps_the_declared_dtype(no_tracer_leak_check):
+    a = hijax.wrap(jnp.asarray(2.0), meters)  # a weak float32
+    b = hijax.wrap(jnp.ones(3, jnp.float16), meters)
+
+    out = jax.jit(
+        lambda a, b: hijax.unwrap(hijax.mul(a, b)) * jnp.ones(3, jnp.float32)
+    )(a, b)
+
+    assert jax.typeof(hijax.mul(a, b)).dtype == jnp.float32
+    assert hijax.unwrap(hijax.mul(a, b)).dtype == jnp.float32
+    assert out.dtype == jnp.float32

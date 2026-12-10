@@ -238,9 +238,22 @@ class UnitfulArrayTy(HiType):
     lo: Any = field(default=None, compare=False, repr=False)
     """The `ShapedArray` of the wrapped array, when it carries more than its
     shape and dtype: a sharding, or inside `shard_map` the mesh axes it varies
-    over. `None` means a plain `ShapedArray(shape, dtype)`. Not part of the
-    type's identity, so a rule that builds its output type from shape, dtype
-    and units alone still type-checks."""
+    over. `None` means a plain `ShapedArray(shape, dtype)`."""
+
+    # Part of the type's identity, as a plain array's sharding and varying
+    # axes are of its own: JAX caches traces by type, and a trace made for a
+    # replicated value must not be reused for one that varies. `lo=None` and
+    # the plain `ShapedArray` it stands for are the same type.
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, UnitfulArrayTy) and (
+            self.shape,
+            self.dtype,
+            self.units,
+            self._lo,
+        ) == (other.shape, other.dtype, other.units, other._lo)
+
+    def __hash__(self) -> int:
+        return hash((self.shape, self.dtype, self.units, self._lo))
 
     # -- attributes JAX reads off an aval
     # `lax.scan` reads `.mat` (0.10.2, 0.11.0) or `.vma` (0.9.x) off a carry's
@@ -268,7 +281,7 @@ class UnitfulArrayTy(HiType):
         return ShapedArray(self.shape, self.dtype) if self.lo is None else self.lo
 
     def lower_val(self, value: UnitfulArray) -> list[ArrayLike]:
-        return [value.array]
+        return [_strong(value.array)]
 
     def raise_val(self, array: ArrayLike) -> UnitfulArray:
         return UnitfulArray(array, self.units)  # pyright: ignore[reportArgumentType]
@@ -293,11 +306,13 @@ class UnitfulArrayTy(HiType):
         return add(x, y)
 
     # -- vmap, and through it scan
+    # Through the array type's own rules, which keep its sharding and the
+    # `shard_map` axes it varies over.
     def dec_rank(self, size: int | None, spec: Any) -> "UnitfulArrayTy":
-        return UnitfulArrayTy(self.shape[1:], self.dtype, self.units)
+        return self._with_lo(self._lo.dec_rank(size, 0))
 
     def inc_rank(self, size: int | None, spec: Any) -> "UnitfulArrayTy":
-        return UnitfulArrayTy((size, *self.shape), self.dtype, self.units)  # pyright: ignore[reportArgumentType]
+        return self._with_lo(self._lo.inc_rank(size, 0))
 
     def leading_axis_spec(self) -> UnitfulArraySpec:
         return UnitfulArraySpec()
@@ -315,11 +330,24 @@ class UnitfulArrayTy(HiType):
     def shard(
         self, mesh: Any, manual_axes: Any, check_vma: bool, spec: "UnitfulArrayPspec"
     ) -> "UnitfulArrayTy":
+        spec = _check_pspec(spec)
         return self._with_lo(self._lo.shard(mesh, manual_axes, check_vma, spec.spec))
 
     def unshard(
         self, mesh: Any, check_vma: bool, spec: "UnitfulArrayPspec"
     ) -> "UnitfulArrayTy":
+        spec = _check_pspec(spec)
+        if check_vma:
+            # JAX checks the replication `out_specs` promise for a plain
+            # `PartitionSpec` only, so a hijax output's has to be checked here.
+            named = {n for e in spec.spec if e is not None for n in _names(e)}
+            if extra := set(self._lo.mat.varying) - named:
+                axes = ", ".join(sorted(map(str, extra)))
+                msg = (
+                    f"shard_map out_specs {spec} require replication over "
+                    f"{axes}, but this {self.str_short()} output varies over it."
+                )
+                raise ValueError(msg)
         return self._with_lo(self._lo.unshard(mesh, check_vma, spec.spec))
 
     def nospec(
@@ -381,7 +409,20 @@ def _lower(aval: Any, value: Any, /) -> Any:
     `expand` and the rules need to know which is which. The aval is fixed at
     primitive-construction time, which makes it the reliable place to ask.
     """
-    return value.array if isinstance(aval, UnitfulArrayTy) else value
+    return _strong(value.array) if isinstance(aval, UnitfulArrayTy) else value
+
+
+def _strong(array: Any, /) -> Any:
+    """`array`, no longer weakly typed, as a unitful array's type promises.
+
+    The type is never weak (see `_promote`), so a weak array inside one, from
+    `wrap(jnp.asarray(2.0), m)` say, would otherwise promote to another dtype
+    than the type declares.
+    """
+    aval = jax.typeof(array)
+    if getattr(aval, "weak_type", False):
+        return jax.lax.convert_element_type(array, aval.dtype)
+    return array
 
 
 def _matching_ct(aval: Any, ct: UnitfulArray, /) -> Any:
@@ -608,7 +649,7 @@ class Wrap(_Differentiable):
         super().__init__()
 
     def expand(self, x: ArrayLike) -> UnitfulArray:
-        return UnitfulArray(x, self.units)  # pyright: ignore[reportArgumentType]
+        return UnitfulArray(_strong(x), self.units)  # pyright: ignore[reportArgumentType]
 
     def jvp(self, primals: Any, tangents: Any) -> Any:
         (x,), (t,) = primals, tangents
@@ -974,10 +1015,26 @@ def _match_varying(x: Any, y: Any, /) -> tuple[Any, Any]:
     vx, vy = _varying(x), _varying(y)
     if vx == vy:
         return x, y
-    return _pcast_varying(x, vy - vx), _pcast_varying(y, vx - vy)
+    return pcast_varying(x, vy - vx), pcast_varying(y, vx - vy)
 
 
-def _pcast_varying(x: Any, axes: frozenset, /) -> Any:
+def _check_pspec(spec: Any, /) -> "UnitfulArrayPspec":
+    if not isinstance(spec, UnitfulArrayPspec):
+        msg = (
+            f"a unitful array's shard_map spec must be a UnitfulArrayPspec, got "
+            f"{spec!r}; wrap it: UnitfulArrayPspec({spec!r})."
+        )
+        raise TypeError(msg)
+    return spec
+
+
+def _names(entry: Any, /) -> tuple:
+    """The mesh axis names in one entry of a `PartitionSpec`."""
+    return tuple(entry) if isinstance(entry, tuple) else (entry,)
+
+
+def pcast_varying(x: Any, axes: frozenset, /) -> Any:
+    """Make `x` vary over `axes` too, inside `shard_map` (JAX's `pvary`)."""
     if not axes:
         return x
     names = tuple(sorted(axes, key=str))

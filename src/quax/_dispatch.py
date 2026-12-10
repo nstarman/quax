@@ -250,14 +250,20 @@ def _same_definition(a: Any, b: Any, /) -> bool:
 
 
 def _same_code(a: Any, b: Any, /) -> bool:
-    """Same module and code. Not the file name or line: a re-run cell has new ones."""
-    code_a, code_b = a.__code__, b.__code__
-    return getattr(a, "__module__", None) == getattr(b, "__module__", None) and (
-        code_a.co_name,
-        code_a.co_code,
-        code_a.co_consts,
-        code_a.co_names,
-    ) == (code_b.co_name, code_b.co_code, code_b.co_consts, code_b.co_names)
+    """Same module, code and bound instance.
+
+    Not the file name or line: a re-run notebook cell has new ones.
+    """
+    return (
+        getattr(a, "__module__", None) == getattr(b, "__module__", None)
+        and getattr(a, "__self__", None) is getattr(b, "__self__", None)
+        and _code_key(a.__code__) == _code_key(b.__code__)
+    )
+
+
+def _code_key(code: Any, /) -> tuple:
+    consts = tuple(_code_key(c) if hasattr(c, "co_code") else c for c in code.co_consts)
+    return (code.co_name, code.co_code, consts, code.co_names)
 
 
 def _same_closure(a: Any, b: Any, /) -> bool:
