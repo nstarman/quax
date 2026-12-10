@@ -128,8 +128,10 @@ From an audit of `quax.experimental.hijax` and `quax.examples.hijax` on JAX
   match the spec. `grad` across it fails when a 0-d hijax value is a residual
   (a JAX bug); give that value shape `(1,)`. `jax.device_put` refuses every
   hijax value; put the array on its devices before wrapping it.
-- `jax.grad` *inside* `quaxify` gives a cotangent of the primal's type; put
-  `grad` outside `quaxify`, or seed `jax.vjp` with a typed cotangent.
+- `jax.grad` *inside* `quaxify` seeds the output with a dimensionless `1.0`, so
+  the result has the output's units divided by the primal's (a plain array
+  when they cancel) rather than the hijax cotangent type; put `grad` outside
+  `quaxify`, or seed `jax.vjp` with a typed cotangent.
 - A hijax value is a single opaque pytree leaf. `jax.tree.map` arithmetic works
   on the example type, but `eqx.filter_*` does not see the leaf as an array:
   `eqx.filter_grad` silently returns an empty gradient, so use `jax.grad`.

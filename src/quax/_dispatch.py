@@ -2,6 +2,7 @@
 
 __all__ = ("register",)
 
+import functools
 import inspect
 import itertools
 import sys
@@ -131,9 +132,8 @@ def _register_raw(
     Returns the `(earlier rule, signature)` this replaced, if any, having
     warned about it unless `warn` is false.
     """
-    replaced = _replaced_rule(primitive, rule, precedence, signature, origin)
-    if replaced and warn:
-        _warn_replaced(primitive, rule if origin is None else origin, replaced)
+    origin = rule if origin is None else origin
+    key, replaced = _replaced_rule(primitive, rule, precedence, signature, origin)
     try:
         existing_rule = _rules[primitive]
     except KeyError:
@@ -155,6 +155,12 @@ def _register_raw(
     # so clearing the whole cache is cheaper than scanning for matching
     # keys and keeps the hot-path lookup at a single dict.get.
     _dispatch_cache.clear()
+    # Recorded, and reported, only once plum has the rule: a warning raised as
+    # an error must not leave this record out of step with plum.
+    if key is not None:
+        _registered.setdefault(primitive, {})[key] = origin
+    if replaced and warn:
+        _warn_replaced(primitive, origin, replaced)
     return replaced
 
 
@@ -165,12 +171,13 @@ def _replaced_rule(
     signature: "plum.Signature | None",
     origin: Any,
     /,
-) -> list[tuple[Any, "plum.Signature"]]:
-    """The `(earlier rule, signature)` that `rule` would replace, if any.
+) -> tuple["plum.Signature | None", list[tuple[Any, "plum.Signature"]]]:
+    """`rule`'s signature, and the `(earlier rule, signature)` it would replace.
 
     Plum keeps one method per signature (precedence included), so a second rule
     with the same signature replaces the first without a word. Registering the
     same definition again (a re-run notebook cell, say) is not a replacement.
+    The signature is `None` when it cannot be worked out yet.
     """
     if signature is None:
         try:
@@ -178,14 +185,11 @@ def _replaced_rule(
         except Exception:  # noqa: BLE001
             # An annotation plum cannot resolve yet (a forward reference): plum
             # will resolve it lazily, and we cannot compare it now.
-            return []
-    origin = rule if origin is None else origin
-    seen = _registered.setdefault(primitive, {})
-    previous = seen.get(signature)
-    seen[signature] = origin
+            return None, []
+    previous = _registered.get(primitive, {}).get(signature)
     if previous is None or _same_definition(previous, origin):
-        return []
-    return [(previous, signature)]
+        return signature, []
+    return signature, [(previous, signature)]
 
 
 def _warn_replaced(
@@ -221,31 +225,57 @@ def _same_definition(a: Any, b: Any, /) -> bool:
     Re-running a notebook cell, or reloading a module, makes a new function
     object from the same source; that is not a replacement worth reporting.
     Functions are compared by their code (not by name: every lambda is called
-    `<lambda>`) and by what their closures hold, so two closures a factory
-    made over different values are different rules.
+    `<lambda>`), defaults and closures, so two closures a factory made over
+    different values are different rules.
     """
     if a is b:
         return True
+    if isinstance(a, functools.partial) and isinstance(b, functools.partial):
+        return (
+            _same_definition(a.func, b.func)
+            and _equal(a.args, b.args)
+            and _equal(a.keywords, b.keywords)
+        )
     code_a, code_b = getattr(a, "__code__", None), getattr(b, "__code__", None)
     if code_a is None or code_b is None:
-        key = ("__module__", "__qualname__")
-        return all(
-            getattr(a, k, None) is not None
-            and getattr(a, k, None) == getattr(b, k, None)
-            for k in key
+        return _equal(a, b)
+    return (
+        _same_code(a, b)
+        and _equal(getattr(a, "__defaults__", None), getattr(b, "__defaults__", None))
+        and _equal(
+            getattr(a, "__kwdefaults__", None), getattr(b, "__kwdefaults__", None)
         )
-    if _code_key(code_a) != _code_key(code_b):
-        return False
-    cells_a, cells_b = a.__closure__ or (), b.__closure__ or ()
-    return len(cells_a) == len(cells_b) and all(
-        _same_value(_contents(x), _contents(y))
-        for x, y in zip(cells_a, cells_b, strict=True)
+        and _same_closure(a, b)
     )
 
 
-def _code_key(code: Any, /) -> tuple:
-    # Not the file name or line: a re-run notebook cell has new ones.
-    return (code.co_name, code.co_code, code.co_consts, code.co_names)
+def _same_code(a: Any, b: Any, /) -> bool:
+    """Same module and code. Not the file name or line: a re-run cell has new ones."""
+    code_a, code_b = a.__code__, b.__code__
+    return getattr(a, "__module__", None) == getattr(b, "__module__", None) and (
+        code_a.co_name,
+        code_a.co_code,
+        code_a.co_consts,
+        code_a.co_names,
+    ) == (code_b.co_name, code_b.co_code, code_b.co_consts, code_b.co_names)
+
+
+def _same_closure(a: Any, b: Any, /) -> bool:
+    cells_a, cells_b = a.__closure__ or (), b.__closure__ or ()
+    if len(cells_a) != len(cells_b):
+        return False
+    for cell_a, cell_b in zip(cells_a, cells_b, strict=True):
+        x, y = _contents(cell_a), _contents(cell_b)
+        if x is y or (x is cell_a and y is cell_b):  # the same, or both empty
+            continue
+        # A function is compared by its code only, not by its own closure: a
+        # rule may refer to itself, and that comparison would never end.
+        if hasattr(x, "__code__") and hasattr(y, "__code__"):
+            if not _same_code(x, y):
+                return False
+        elif not _equal(x, y):
+            return False
+    return True
 
 
 def _contents(cell: Any, /) -> Any:
@@ -255,11 +285,7 @@ def _contents(cell: Any, /) -> Any:
         return cell
 
 
-def _same_value(x: Any, y: Any, /) -> bool:
-    if x is y:
-        return True
-    if callable(x) and callable(y):
-        return _same_definition(x, y)
+def _equal(x: Any, y: Any, /) -> bool:
     try:
         return bool(x == y)
     except Exception:  # noqa: BLE001  (an array, say)
@@ -267,7 +293,9 @@ def _same_value(x: Any, y: Any, /) -> bool:
 
 
 def _describe(fn: Any, /) -> str:
-    name = getattr(fn, "__qualname__", None) or repr(fn)
+    name = getattr(fn, "__qualname__", None)
+    if name is None:
+        return f"`{fn!r}`"
     module = getattr(fn, "__module__", None)
     return f"`{module}.{name}`" if module else f"`{name}`"
 

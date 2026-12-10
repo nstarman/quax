@@ -1,5 +1,6 @@
 """`quax.register(..., unwrap=...)`: unwrapped rules and their params."""
 
+import warnings
 from typing import Any
 
 import equinox as eqx
@@ -308,3 +309,65 @@ def test_an_unwrap_replacement_warns_once():
     with pytest.warns(UserWarning, match="replaces") as rec:
         quax.register(primitive, unwrap=_Unwrapping)(lambda x, y: x * y)
     assert len([w for w in rec if "replaces" in str(w.message)]) == 1
+
+
+def test_re_registering_a_self_referencing_rule_is_quiet(recwarn):
+    primitive = _fresh("test_self_ref")
+
+    def make():
+        def self_ref_boxed(x: Boxed) -> Any:
+            return self_ref_boxed
+
+        return self_ref_boxed
+
+    quax.register(primitive)(make())
+    quax.register(primitive)(make())
+
+    assert not recwarn.list
+
+
+def test_defaults_that_differ_warn():
+    primitive = _fresh("test_defaults")
+
+    def make(k):
+        def default_boxed(x: Boxed, k=k) -> Any:
+            return k
+
+        return default_boxed
+
+    quax.register(primitive)(make(1))
+    with pytest.warns(UserWarning, match="replaces"):
+        quax.register(primitive)(make(2))
+
+
+def test_an_equal_partial_again_is_quiet(recwarn):
+    import functools
+
+    primitive = _fresh("test_partial")
+
+    def scaled(x: Boxed, *, k: int) -> Any:
+        return k
+
+    quax.register(primitive)(functools.partial(scaled, k=1))
+    quax.register(primitive)(functools.partial(scaled, k=1))
+
+    assert not recwarn.list
+
+
+def test_a_replacement_raised_as_an_error_leaves_the_record_consistent():
+    primitive = _fresh("test_as_error")
+
+    def first_err(x: Boxed) -> Any:
+        return 1
+
+    def second_err(x: Boxed) -> Any:
+        return 2
+
+    quax.register(primitive)(first_err)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        with pytest.raises(UserWarning):
+            quax.register(primitive)(second_err)
+    # plum now holds `second_err`, and so does Quax's record.
+    with pytest.warns(UserWarning, match=r"first_err.* replaces .*second_err"):
+        quax.register(primitive)(first_err)

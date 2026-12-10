@@ -354,8 +354,9 @@ Quax's:
 - An unwrapped rule's operands are its positional parameters without defaults,
   so a `*args` function is refused; name the operands in a lambda.
 - `grad` inside `quaxify` cannot see your hijax type, only the plain array type
-  that `HiValue` reports, so it seeds the output with a plain `1.0` and the
-  cotangent comes out in the primal's type. Put `grad` outside `quaxify`, or call
+  that `HiValue` reports, so it seeds the output with a dimensionless `1.0` and
+  the result has the output's units divided by the primal's (a plain array when
+  they cancel), not your cotangent type. Put `grad` outside `quaxify`, or call
   `jax.vjp` inside it with a cotangent of the output's cotangent type.
 - To use your type under `jax.shard_map`, implement `shard`, `unshard`, `nospec`
   and a `sharding` property on it, and a `HiPspec` for its specs;
