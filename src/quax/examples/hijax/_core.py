@@ -6,10 +6,10 @@ every unit-aware program has to be written against the primitives by hand.
 
 Quax fixes exactly that, and [`quax.experimental.hijax`][] supplies the
 plumbing. `Unitful` is a `HiValue` -- a `quax.ArrayValue`, so a pytree, holding
-one `UnitfulArray` as its single leaf -- and `register_rules` maps the `lax`
-primitives that `jnp` emits onto the hijax primitives. Unmodified array code
-then runs, while the units, the typed jaxpr, and the inverted cotangent type all
-live in the leaf's hijax type.
+one `UnitfulArray` as its single leaf -- and `quax.register(..., unwrap=Unitful)`
+maps the `lax` primitives that `jnp` emits onto the hijax primitives.
+Unmodified array code then runs, while the units, the typed jaxpr, and the
+inverted cotangent type all live in the leaf's hijax type.
 """
 
 __all__ = ("MAPPED", "Unitful")
@@ -19,7 +19,8 @@ from typing import Any
 import jax
 import jax.lax as lax
 
-from quax.experimental.hijax import HiValue, register_rules
+import quax
+from quax.experimental.hijax import HiValue
 
 from . import _unitful_array as hi
 from ._unitful_array import UnitfulArray, UnitfulArraySpec, Units, UnitsLike
@@ -99,23 +100,22 @@ none of this, because `vmap` then sees plain arrays.
 """
 
 
-# One entry per `lax` primitive that `jnp` emits for the supported operations.
-# `register_rules` generates the dispatch rules from these -- including the
-# mixed `Unitful`/array operand combinations for `mul` -- and each entry adapts
-# the primitive's parameters to the hijax function's positional arguments. All
-# the unit algebra, and every autodiff and batching rule, lives in the hijax
-# layer, which is the point: that is where JAX can act on it.
-register_rules(
-    Unitful,
-    {
-        lax.mul_p: hi.mul,
-        lax.add_p: hi.add,
-        lax.integer_pow_p: lambda q, *, y, **kw: hi.int_pow(q, y),
-        lax.reduce_sum_p: lambda q, *, axes, **kw: hi.sum(q, axes),
-        lax.broadcast_in_dim_p: (
-            lambda q, *, shape, broadcast_dimensions, **kw: hi.broadcast_in_dim(
-                q, shape, broadcast_dimensions
-            )
-        ),
-    },
+# One registration per `lax` primitive that `jnp` emits for the supported
+# operations. `unwrap=Unitful` makes each rule receive the hijax leaves and wrap
+# a hijax result back up; `quax.register` generates the mixed `Unitful`/array
+# operand combinations. All the unit algebra, and every autodiff and batching
+# rule, lives in the hijax layer, which is the point: that is where JAX can act
+# on it. Each lambda adapts a primitive's keyword parameters to the hijax
+# function's positional ones.
+quax.register(lax.mul_p, unwrap=Unitful)(hi.mul)
+quax.register(lax.add_p, unwrap=Unitful)(hi.add)
+quax.register(lax.integer_pow_p, unwrap=Unitful)(lambda q, *, y, **kw: hi.int_pow(q, y))
+# `**kw` absorbs the sharding params, which do not affect units.
+quax.register(lax.reduce_sum_p, unwrap=Unitful)(
+    lambda q, *, axes, **kw: hi.sum(q, axes)
+)
+quax.register(lax.broadcast_in_dim_p, unwrap=Unitful)(
+    lambda q, *, shape, broadcast_dimensions, **kw: hi.broadcast_in_dim(
+        q, shape, broadcast_dimensions
+    )
 )

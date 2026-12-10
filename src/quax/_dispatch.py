@@ -2,6 +2,8 @@
 
 __all__ = ("register",)
 
+import inspect
+import itertools
 from collections.abc import Callable, Sequence
 from typing import Any, cast, TypeAlias
 
@@ -22,7 +24,11 @@ _dispatch_cache: dict[tuple, Any] = {}
 
 
 def register(
-    primitive: jexc.Primitive, /, *, precedence: int = 0
+    primitive: jexc.Primitive,
+    /,
+    *,
+    precedence: int = 0,
+    unwrap: "type[Value] | None" = None,
 ) -> Callable[[CT], CT]:
     """Registers a multiple dispatch implementation for this JAX primitive.
 
@@ -41,6 +47,15 @@ def register(
     All keyword arguments will be the parameters for this primitive, as passed to
     `prim.bind(... **params)`.
 
+    !!! Example
+
+        With `unwrap=`, a rule is written against a `Value`'s inner
+        representation -- for a [`quax.experimental.hijax.HiValue`][], its hijax
+        leaf -- so a hijax function can be registered directly:
+        ```python
+        quax.register(lax.mul_p, unwrap=Unitful)(hi.mul)
+        ```
+
     **Arguments:**
 
     - `primitive`: The `jax.extend.core.Primitive` to provide a multiple
@@ -49,33 +64,72 @@ def register(
     - `precedence`: The precedence of this rule.
         See `plum.Dispatcher.dispatch` for details.
 
+    - `unwrap`: A `Value` class with `unwrap_operands(args)` and
+        `wrap_result(args, out)` classmethods, such as
+        [`quax.experimental.hijax.HiValue`][]. The rule then receives the
+        unwrapped operands, and its result is wrapped back up. One method is
+        registered for every combination of `unwrap` and `ArrayLike` operands
+        with at least one `unwrap`; the operands are the rule's positional
+        parameters without defaults (so `*args` is refused), and their
+        annotations are not used for dispatch. A hijax function that takes a
+        primitive param positionally (`int_pow(q, y)`) would look like a binary
+        rule: adapt it, e.g. `lambda q, *, y: int_pow(q, y)`. The rule gets
+        only the primitive params it names (or all, with `**kwargs`); an
+        unnamed one is dropped if `None` (`mul_p`'s `out_dtype`), otherwise it
+        is an error.
+
     **Returns:**
 
     A decorator for registering a multiple dispatch rule with the specified primitive.
     """
 
-    def _register(rule: CT, /) -> CT:
-        try:
-            existing_rule = _rules[primitive]
-        except KeyError:
+    if unwrap is None:
 
-            def new_rule():
-                raise NotImplementedError("Abstract primitive")  # pragma: no cover
+        def _register(rule: CT, /) -> CT:
+            _register_raw(primitive, rule, precedence)
+            return rule
 
-            new_rule.__name__ = f"{primitive}_dispatcher"
-            new_rule.__qualname__ = f"{primitive}_dispatcher"
-            existing_rule = plum.Dispatcher().abstract(new_rule)
+    else:
 
-            _rules[primitive] = existing_rule
-        existing_rule.dispatch(rule, precedence=precedence)
-        # Invalidate all cached dispatch decisions so newly registered rules
-        # are picked up on the next call.  Registration is rare (import-time)
-        # so clearing the whole cache is cheaper than scanning for matching
-        # keys and keeps the hot-path lookup at a single dict.get.
-        _dispatch_cache.clear()
-        return rule
+        def _register(rule: CT, /) -> CT:
+            method, combos = _unwrapped(primitive, rule, unwrap)
+            for types in combos:
+                signature = plum.Signature(*types, precedence=precedence)
+                _register_raw(primitive, method, precedence, signature)
+            return rule
 
     return _register
+
+
+def _register_raw(
+    primitive: jexc.Primitive,
+    rule: Any,
+    precedence: int,
+    signature: "plum.Signature | None" = None,
+    /,
+) -> None:
+    """Add one plum method for `primitive`, with this signature if given."""
+    try:
+        existing_rule = _rules[primitive]
+    except KeyError:
+
+        def new_rule():
+            raise NotImplementedError("Abstract primitive")  # pragma: no cover
+
+        new_rule.__name__ = f"{primitive}_dispatcher"
+        new_rule.__qualname__ = f"{primitive}_dispatcher"
+        existing_rule = plum.Dispatcher().abstract(new_rule)
+
+        _rules[primitive] = existing_rule
+    if signature is None:
+        existing_rule.dispatch(rule, precedence=precedence)
+    else:
+        existing_rule.register(rule, signature)
+    # Invalidate all cached dispatch decisions so newly registered rules
+    # are picked up on the next call.  Registration is rare (import-time)
+    # so clearing the whole cache is cheaper than scanning for matching
+    # keys and keeps the hot-path lookup at a single dict.get.
+    _dispatch_cache.clear()
 
 
 DefaultCallable: TypeAlias = Callable[
@@ -126,3 +180,96 @@ def _default_process(
 
 def _wrap_if_array(x: Any, /) -> Value:
     return _dense(cast(ArrayLike, x)) if eqx.is_array_like(x) else cast(Value, x)
+
+
+# ---------------------------------------------------------------------------
+# Primitive params, and `unwrap=` rules
+# ---------------------------------------------------------------------------
+
+
+def _keep(
+    primitive: jexc.Primitive, fn: Any, parameters: Any, /
+) -> "Callable[[dict[str, Any]], dict[str, Any]] | None":
+    """The primitive params `fn` accepts; `None` when it takes `**kwargs`.
+
+    `fn` gets those it names (keyword-only, or positional-or-keyword with a
+    default). An unnamed param is dropped if it is `None` (a primitive's "use
+    the default", such as `mul_p`'s `out_dtype`), and is otherwise an error.
+    """
+    if any(p.kind is p.VAR_KEYWORD for p in parameters):
+        return None
+    named = frozenset(
+        p.name
+        for p in parameters
+        if p.kind is p.KEYWORD_ONLY
+        or (p.kind is p.POSITIONAL_OR_KEYWORD and p.default is not p.empty)
+    )
+
+    def keep(params: dict[str, Any], /) -> dict[str, Any]:
+        if params.keys() <= named:
+            return params
+        extra = params.keys() - named
+        if unused := sorted(k for k in extra if params[k] is not None):
+            msg = (
+                f"{fn!r} (the unwrapped rule for {primitive}) does not accept the "
+                f"primitive parameter(s) {unused}. Name them as keyword-only "
+                "arguments, or take `**kwargs`."
+            )
+            raise TypeError(msg)
+        return {k: params[k] for k in params.keys() & named}
+
+    return keep
+
+
+def _unwrapped(
+    primitive: jexc.Primitive, fn: Callable[..., Any], cls: Any, /
+) -> "tuple[Callable[..., Any], list[tuple[Any, ...]]]":
+    """A rule unwrapping `cls` operands for `fn`, and its operand types."""
+    for name in ("unwrap_operands", "wrap_result"):
+        if not hasattr(cls, name):
+            msg = f"`unwrap={cls.__name__}` needs a `{name}` classmethod."
+            raise TypeError(msg)
+    try:
+        parameters = inspect.signature(fn).parameters.values()
+    except (TypeError, ValueError) as err:  # e.g. a builtin
+        msg = (
+            f"cannot read the signature of {fn!r} ({primitive}), which "
+            f"`unwrap={cls.__name__}` needs to count its operands. Wrap it "
+            "in a lambda that names them, e.g. `lambda x, y, **kw: fn(x, y)`."
+        )
+        raise TypeError(msg) from err
+    if any(p.kind is p.VAR_POSITIONAL for p in parameters):
+        msg = (
+            f"cannot unwrap operands for {fn!r} ({primitive}): it takes `*args`, so "
+            "its number of operands is unknown. Name the operands, e.g. "
+            "`lambda x, y, **kw: fn(x, y)`, or write a value-level rule."
+        )
+        raise TypeError(msg)
+    # The operands: positional parameters without a default (`axes=None` is not).
+    arity = sum(
+        p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD) and p.default is p.empty
+        for p in parameters
+    )
+    if arity == 0:
+        msg = (
+            f"cannot infer the number of operands of the rule for {primitive}: "
+            f"{fn!r} takes no positional parameters without defaults. Name them, "
+            "e.g. `lambda x, y, **kw: fn(x, y)`."
+        )
+        raise ValueError(msg)
+    unwrap_operands, wrap_result = cls.unwrap_operands, cls.wrap_result
+    multiple = primitive.multiple_results
+
+    keep = _keep(primitive, fn, parameters)
+
+    def rule(*args: Any, **params: Any) -> Any:
+        if keep is not None:
+            params = keep(params)
+        out = fn(*unwrap_operands(args), **params)
+        if multiple:
+            return [wrap_result(args, o) for o in out]
+        return wrap_result(args, out)
+
+    rule.__name__ = rule.__qualname__ = f"{primitive.name}_{cls.__name__.lower()}"
+    combos = itertools.product((cls, ArrayLike), repeat=arity)
+    return rule, [types for types in combos if cls in types]

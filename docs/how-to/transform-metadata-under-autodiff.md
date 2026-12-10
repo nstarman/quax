@@ -38,17 +38,15 @@ returns `{m: 1}`.
 
 ## Add an operation to a type that already exists
 
-If your type is there but an operation is missing, add an entry to its
-`register_rules` mapping rather than writing a rule by hand. Negation is
+If your type is there but an operation is missing, register the hijax function
+with `unwrap=` rather than writing a value-level rule by hand. Negation is
 multiplication by `-1`, which the existing primitives already cover:
 
 ```python
 import quax.examples.hijax as hijax_units
-from quax.experimental.hijax import register_rules
 
-register_rules(
-    hijax_units.Unitful,
-    {jax.lax.neg_p: lambda q, **kw: hijax_units.mul(q, jnp.asarray(-1.0))},
+quax.register(jax.lax.neg_p, unwrap=hijax_units.Unitful)(
+    lambda q: hijax_units.mul(q, jnp.asarray(-1.0))
 )
 
 print(quax.quaxify(lambda a: -a)(length).units)  # ((m, 1),)
@@ -84,10 +82,9 @@ users need; the base class supplies the rest. Do not test
 tracer forwards `.shape` and `.dtype` from its type, so it passes that check and
 gets wrapped twice. Test for your own hi value class instead.
 
-**Map the primitives.** Pass
-[`register_rules`][quax.experimental.hijax.register_rules] a
-`{primitive: function}` mapping and it generates the dispatch rules, including
-the mixed operand combinations a binary primitive needs. Where a primitive's
+**Map the primitives.** Register each hijax function with
+`quax.register(primitive, unwrap=YourValue)`; it generates the dispatch rules,
+including the mixed operand combinations a binary primitive needs. Where a primitive's
 parameters do not line up with the hijax function's arguments, adapt with a
 lambda, as the negation entry above does.
 
