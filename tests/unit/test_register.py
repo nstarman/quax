@@ -1,5 +1,6 @@
 """`quax.register`: parameter filtering and unwrapped rules."""
 
+import sys
 from typing import Any
 
 import equinox as eqx
@@ -516,3 +517,27 @@ def test_jit_of_partial_and_annotated_partial_rules_are_filtered():
 
     wrapped = _filtering(functools.partial(s, k=1), lambda p: p)
     assert wrapped.__annotations__["x"] == Tagged
+
+
+@pytest.mark.skipif(sys.version_info < (3, 14), reason="PEP 649 lazy annotations")
+def test_mixed_quoted_and_unquoted_forward_references(tmp_path, monkeypatch):
+    """Python 3.14: an unquoted and a quoted forward reference in one rule."""
+    module = tmp_path / "fwd_mixed_mod.py"
+    module.write_text(
+        "import equinox as eqx, jax, jax.numpy as jnp, quax\n"
+        "from jax import lax\n"
+        "@quax.register(lax.mul_p)\n"
+        "def mul_mixed(x: Mixed, y: 'Mixed') -> 'Mixed':\n"
+        "    return Mixed(x.array * y.array)\n"
+        "class Mixed(quax.ArrayValue):\n"
+        "    array: jax.Array = eqx.field(converter=jnp.asarray)\n"
+        "    def materialise(self): return self.array\n"
+        "    def aval(self):\n"
+        "        return jax.core.ShapedArray(self.array.shape, self.array.dtype)\n"
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    import fwd_mixed_mod  # type: ignore[import-not-found]
+
+    out = quax.quaxify(lambda a: a * a)(fwd_mixed_mod.Mixed(3.0))
+    assert isinstance(out, fwd_mixed_mod.Mixed)
+    assert float(out.array) == 9.0

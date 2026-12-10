@@ -261,6 +261,14 @@ def _methods(
                 "in a lambda that names them, e.g. `lambda x, y, **kw: fn(x, y)`."
             )
             raise TypeError(msg) from err
+        import warnings
+
+        warnings.warn(
+            f"cannot read the signature of {fn!r} ({primitive}), so it is "
+            "registered as is and receives every primitive parameter. Give it "
+            "`**kwargs`, or register a plain function instead.",
+            stacklevel=4,
+        )
         return [fn]
     keep = _filter(fn, sig, primitive, unwrap)
     if unwrap is None:
@@ -296,9 +304,15 @@ def _filtering(
             rule.__annotations__ = unwrapped.__annotations__
         except Exception:  # noqa: BLE001
             # Python 3.14 (PEP 649): an annotation that cannot be evaluated yet
-            # (a forward reference, a circular import). Evaluate it lazily, in
-            # `unwrapped`'s globals, at first dispatch.
-            rule.__annotate__ = unwrapped.__annotate__  # type: ignore[attr-defined]
+            # (a forward reference, a circular import). Evaluate it lazily, at
+            # first dispatch, into `unwrapped`'s own dict, so that plum
+            # resolving a quoted hint in it is seen through `__wrapped__` too.
+            def annotate(format: int, /) -> dict[str, Any]:
+                if format == 1:  # annotationlib.Format.VALUE
+                    return unwrapped.__annotations__
+                return unwrapped.__annotate__(format)  # type: ignore[attr-defined]
+
+            rule.__annotate__ = annotate  # type: ignore[attr-defined]
         rule.__wrapped__ = fn  # type: ignore[attr-defined]
         return rule
     # The function whose annotations to resolve: through partials, jit
