@@ -52,7 +52,9 @@ def register(
     `**kwargs`. Primitives pass parameters a rule rarely needs (`mul_p` passes
     `out_dtype`), and JAX adds new ones between releases, so a rule need not
     accept them; an unnamed param is dropped only when it is `None` (a
-    primitive's "default" value), and is otherwise an error.
+    primitive's "default" value), and is otherwise an error. (A
+    `functools.partial` or callable object whose annotations cannot be resolved
+    when it is registered is registered as is, and must take `**kwargs`.)
 
     !!! Example
 
@@ -236,28 +238,35 @@ def _filtering(
 ) -> Callable[..., Any]:
     """`fn`, receiving only the params `keep` passes.
 
-    Plum dispatches on the wrapper exactly as on `fn`. For a function,
-    `inspect.signature` follows `__wrapped__` to it and the annotations dict is
-    its own, so plum resolving a forward reference (lazily, from `fn`'s module)
-    updates both. Anything else (a `functools.partial`, a callable object) is
-    given its signature with annotations resolved here, in fresh attributes so
-    nothing of `fn`'s is mutated; if they cannot be resolved yet, `fn` itself is
-    registered, unfiltered, as before.
+    Plum dispatches on the wrapper exactly as on `fn`. For a function or a
+    method, `inspect.signature` follows `__wrapped__` to `fn`, and the
+    annotations dict is the underlying function's own, so plum resolving a
+    forward reference (lazily, from that function's module) updates both. A
+    `functools.partial` or callable object has its annotations resolved here,
+    into fresh attributes; if they cannot be resolved yet, `fn` is registered
+    as is, and then has to accept every param (`**kwargs`).
     """
 
     def rule(*args: Any, **params: Any) -> Any:
         return fn(*args, **keep(params))
 
-    if inspect.isfunction(fn):
+    if inspect.isfunction(fn) or inspect.ismethod(fn):
+        base = fn.__func__ if inspect.ismethod(fn) else fn
         for attr in ("__name__", "__qualname__", "__module__", "__doc__"):
-            setattr(rule, attr, getattr(fn, attr))
-        rule.__annotations__ = fn.__annotations__
+            setattr(rule, attr, getattr(base, attr))
+        rule.__annotations__ = base.__annotations__
         rule.__wrapped__ = fn  # type: ignore[attr-defined]
         return rule
-    target = fn.func if isinstance(fn, functools.partial) else type(fn).__call__
+    if isinstance(fn, functools.partial):
+        base = fn.func
+    else:
+        base = getattr(type(fn), "__call__", None)
+    base = getattr(base, "__func__", base)  # a partial of a method
+    if not inspect.isfunction(base):
+        return fn
     try:
-        hints = typing.get_type_hints(target)
-    except Exception:  # a forward reference, or not introspectable
+        hints = typing.get_type_hints(base)
+    except Exception:  # a forward reference to a class not defined yet
         return fn
     sig = inspect.signature(fn)
     sig = sig.replace(
@@ -272,9 +281,8 @@ def _filtering(
         for p in sig.parameters.values()
         if p.annotation is not p.empty
     }
-    name = getattr(fn, "__name__", None) or getattr(target, "__name__", "rule")
-    rule.__name__ = rule.__qualname__ = name
-    rule.__module__ = getattr(target, "__module__", None) or rule.__module__
+    rule.__name__ = rule.__qualname__ = base.__name__
+    rule.__module__ = base.__module__
     return rule
 
 

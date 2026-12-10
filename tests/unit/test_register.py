@@ -311,3 +311,31 @@ def test_a_partial_rule_in_a_future_annotations_module(tmp_path, monkeypatch):
 
     out = quax.quaxify(lambda a, b: a - b)(partial_mod.P(3.0), partial_mod.P(1.0))
     assert float(out.array) == 2.0
+
+
+def test_a_bound_method_rule_in_a_future_annotations_module(tmp_path, monkeypatch):
+    module = tmp_path / "method_mod.py"
+    module.write_text(
+        "from __future__ import annotations\n"
+        "import equinox as eqx, jax, jax.numpy as jnp, quax\n"
+        "from jax import lax\n"
+        "class B(quax.ArrayValue):\n"
+        "    array: jax.Array = eqx.field(converter=jnp.asarray)\n"
+        "    def materialise(self): return self.array\n"
+        "    def aval(self):\n"
+        "        return jax.core.ShapedArray(self.array.shape, self.array.dtype)\n"
+        "class Rules:\n"
+        "    def neg(self, x: B) -> B:\n"
+        "        return B(-x.array)\n"
+        "    @classmethod\n"
+        "    def abs(cls, x: B) -> B:\n"
+        "        return B(jnp.abs(x.array))\n"
+        "quax.register(lax.neg_p)(Rules().neg)\n"
+        "quax.register(lax.abs_p)(Rules.abs)\n"
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    import method_mod  # type: ignore[import-not-found]
+
+    b = method_mod.B(1.0)
+    assert float(quax.quaxify(lambda a: -a)(b).array) == -1.0
+    assert float(quax.quaxify(abs)(b).array) == 1.0
