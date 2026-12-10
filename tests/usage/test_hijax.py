@@ -663,3 +663,26 @@ def test_a_weakly_typed_array_inside_keeps_the_declared_dtype(no_tracer_leak_che
     assert jax.typeof(hijax.mul(a, b)).dtype == jnp.float32
     assert hijax.unwrap(hijax.mul(a, b)).dtype == jnp.float32
     assert out.dtype == jnp.float32
+
+
+@pytest.mark.parametrize(
+    "op",
+    [lambda t: t * 0.5, lambda t: 0.5 * t, lambda t: hijax.mul(t, 0.5)],
+)
+def test_an_integer_array_times_a_python_float_under_jit(no_tracer_leak_check, op):
+    q = hijax.wrap(jnp.arange(3), meters)
+
+    out = jax.jit(op)(q)
+
+    assert jax.typeof(out).dtype == hijax.unwrap(out).dtype
+    assert jnp.allclose(hijax.unwrap(out), 0.5 * jnp.arange(3))
+
+
+def test_summing_a_small_integer_type_keeps_it(no_tracer_leak_check):
+    q = hijax.wrap(jnp.ones(3, jnp.int8), meters)
+
+    out = hijax.sum(q)
+
+    assert jax.typeof(out).dtype == jnp.int8
+    assert hijax.unwrap(out).dtype == jnp.int8
+    assert jax.jit(hijax.sum)(q).array.dtype == jnp.int8

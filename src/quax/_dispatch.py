@@ -12,6 +12,7 @@ from typing import Any, cast, TypeAlias
 
 import equinox as eqx
 import jax.extend.core as jexc
+import numpy as np
 import plum
 from jaxtyping import ArrayLike
 
@@ -31,6 +32,9 @@ _registered: dict[jexc.Primitive, dict[plum.Signature, Any]] = {}
 # Sentinel for "no matching rule; fall through to _default_process".
 _DISPATCH_MISS = object()
 _dispatch_cache: dict[tuple, Any] = {}
+# Caches elsewhere (the quaxified bodies of `jit`, `scan`, ...) that hold
+# results of dispatch, and so must be emptied when a rule is registered.
+_caches_of_dispatch: list[dict] = []
 
 
 def register(
@@ -155,6 +159,8 @@ def _register_raw(
     # so clearing the whole cache is cheaper than scanning for matching
     # keys and keeps the hot-path lookup at a single dict.get.
     _dispatch_cache.clear()
+    for cache in _caches_of_dispatch:
+        cache.clear()
     # Recorded, and reported, only once plum has the rule: a warning raised as
     # an error must not leave this record out of step with plum.
     if key is not None:
@@ -292,9 +298,24 @@ def _contents(cell: Any, /) -> Any:
 
 
 def _equal(x: Any, y: Any, /) -> bool:
+    """`x == y`, also for arrays, and for containers of them."""
+    if x is y:
+        return True
+    if isinstance(x, (tuple, list)) and isinstance(y, (tuple, list)):
+        return (
+            type(x) is type(y)
+            and len(x) == len(y)
+            and all(_equal(a, b) for a, b in zip(x, y, strict=True))
+        )
+    if isinstance(x, dict) and isinstance(y, dict):
+        return x.keys() == y.keys() and all(_equal(x[k], y[k]) for k in x)
     try:
         return bool(x == y)
-    except Exception:  # noqa: BLE001  (an array, say)
+    except Exception:  # noqa: BLE001  (an array: `==` is elementwise)
+        pass
+    try:
+        return bool(np.array_equal(x, y))  # pyright: ignore[reportArgumentType]
+    except Exception:  # noqa: BLE001
         return False
 
 

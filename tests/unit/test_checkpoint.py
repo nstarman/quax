@@ -105,3 +105,33 @@ def test_checkpoint_of_plain_arrays_is_bound_as_is():
     jaxpr = jax.make_jaxpr(f)(jnp.ones(3), jnp.ones(3))
     (eqn,) = _remat_eqns(jaxpr)
     assert len(eqn.invars) == 2  # no consts added by a re-trace
+
+
+def test_a_rule_registered_later_is_used_by_a_checkpointed_body():
+    """The quaxified body is cached; registering a rule must empty that cache."""
+    import equinox as eqx
+    import jax.extend.core as jexc
+
+    class Tagged(quax.ArrayValue):
+        array: jax.Array
+        tag: int = eqx.field(static=True)
+
+        def aval(self):
+            return jax.core.ShapedArray(self.array.shape, self.array.dtype)
+
+        def materialise(self):
+            return self.array
+
+    prim = jexc.Primitive("test_remat_later")
+    prim.def_abstract_eval(lambda x: x)
+    prim.def_impl(lambda x: x)
+    f = quax.quaxify(jax.checkpoint(lambda a: prim.bind(a)))
+    x = Tagged(jnp.ones(3), 1)
+
+    first = f(x)
+    quax.register(prim)(lambda a: Tagged(a.array, 2))
+    second = f(x)
+
+    assert not isinstance(first, Tagged)
+    assert isinstance(second, Tagged)
+    assert second.tag == 2

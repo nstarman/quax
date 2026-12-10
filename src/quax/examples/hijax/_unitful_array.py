@@ -37,7 +37,6 @@ import jax
 import jax._src.core as jax_core
 import jax.numpy as jnp
 from jax._src.interpreters import ad
-from jax.sharding import PartitionSpec
 from jaxtyping import ArrayLike
 
 from quax.experimental.hijax import (
@@ -281,7 +280,7 @@ class UnitfulArrayTy(HiType):
         return ShapedArray(self.shape, self.dtype) if self.lo is None else self.lo
 
     def lower_val(self, value: UnitfulArray) -> list[ArrayLike]:
-        return [_strong(value.array)]
+        return [value.array]
 
     def raise_val(self, array: ArrayLike) -> UnitfulArray:
         return UnitfulArray(array, self.units)  # pyright: ignore[reportArgumentType]
@@ -295,7 +294,10 @@ class UnitfulArrayTy(HiType):
         return self
 
     def to_ct_aval(self) -> "UnitfulArrayTy":
-        return UnitfulArrayTy(self.shape, self.dtype, inv_units(self.units), self.lo)
+        # The array type's own cotangent type: JAX swaps a reduced and an
+        # unreduced axis there. The dtype stays this type's (see `_lower`).
+        lo = self._lo.to_ct_aval().update(dtype=self.dtype)
+        return UnitfulArrayTy(self.shape, self.dtype, inv_units(self.units), lo)
 
     # Required because the tangent type is itself a hi type: autodiff needs to
     # instantiate and accumulate values of it.
@@ -410,6 +412,20 @@ def _lower(aval: Any, value: Any, /) -> Any:
     primitive-construction time, which makes it the reliable place to ask.
     """
     return _strong(value.array) if isinstance(aval, UnitfulArrayTy) else value
+
+
+def _as_declared(array: Any, aval: "UnitfulArrayTy", /) -> UnitfulArray:
+    """`array` as a value of type `aval`, in the dtype that type declares.
+
+    The type is never weak, but `jnp` arithmetic with a Python scalar returns
+    a weakly typed array, of another dtype than declared when an integer meets
+    a float.
+    """
+    if jax.typeof(array).dtype != aval.dtype or getattr(
+        jax.typeof(array), "weak_type", False
+    ):
+        array = jax.lax.convert_element_type(array, aval.dtype)
+    return UnitfulArray(array, aval.units)  # pyright: ignore[reportArgumentType]
 
 
 def _strong(array: Any, /) -> Any:
@@ -530,7 +546,9 @@ def _unitful_ty(
     lo = template._lo if isinstance(template, UnitfulArrayTy) else template
     kwargs = {}
     if spec is not None:
-        kwargs["sharding"] = lo.sharding.update(spec=PartitionSpec(*spec))
+        # Keep any unreduced or reduced axes: only the partitions change.
+        partitions = lo.sharding.spec.update(partitions=tuple(spec))
+        kwargs["sharding"] = lo.sharding.update(spec=partitions)
     lo = lo.update(shape=tuple(shape), dtype=dtype, weak_type=False, **kwargs)
     return UnitfulArrayTy(tuple(shape), dtype, units, lo)
 
@@ -716,7 +734,7 @@ class Add(_Differentiable):
     def expand(self, x: Any, y: Any) -> UnitfulArray:
         x_aval, y_aval = self.in_avals
         array = _lower(x_aval, x) + _lower(y_aval, y)
-        return UnitfulArray(array, self.out_aval.units)
+        return _as_declared(array, self.out_aval)
 
     def jvp(self, primals: Any, tangents: Any) -> Any:
         (x, y), (tx, ty) = primals, tangents
@@ -748,7 +766,7 @@ class Mul(_Differentiable):
     def expand(self, x: Any, y: Any) -> UnitfulArray:
         x_aval, y_aval = self.in_avals
         array = _lower(x_aval, x) * _lower(y_aval, y)
-        return UnitfulArray(array, self.out_aval.units)
+        return _as_declared(array, self.out_aval)
 
     def jvp(self, primals: Any, tangents: Any) -> Any:
         (x, y), (tx, ty) = primals, tangents
@@ -800,7 +818,7 @@ class IntPow(_Differentiable):
         super().__init__()
 
     def expand(self, q: UnitfulArray) -> UnitfulArray:
-        return UnitfulArray(q.array**self.y, self.out_aval.units)
+        return _as_declared(_strong(q.array) ** self.y, self.out_aval)
 
     def jvp(self, primals: Any, tangents: Any) -> Any:
         (q,), (t,) = primals, tangents
@@ -847,7 +865,9 @@ class Sum(_Differentiable):
         super().__init__()
 
     def expand(self, q: UnitfulArray) -> UnitfulArray:
-        return UnitfulArray(jnp.sum(q.array, axis=self.axes), q.units)
+        # `jnp.sum` would widen a small integer type to int32.
+        array = jax.lax.reduce_sum(_strong(q.array), self.axes)
+        return _as_declared(array, self.out_aval)
 
     def jvp(self, primals: Any, tangents: Any) -> Any:
         (q,), (t,) = primals, tangents
@@ -941,7 +961,8 @@ class BroadcastInDim(_Differentiable):
         bdims = (0, *(d + 1 for d in self.broadcast_dimensions))
         sharding = self.sharding
         if sharding is not None:  # the new batch axis is not partitioned
-            sharding = sharding.update(spec=PartitionSpec(None, *sharding.spec))
+            pspec = sharding.spec.update(partitions=(None, *sharding.spec))
+            sharding = sharding.update(spec=pspec)
         return broadcast_in_dim(q, shape, bdims, sharding), spec
 
 

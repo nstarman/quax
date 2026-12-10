@@ -22,7 +22,7 @@ from ._compat import (
     scan_bind_params,
     unpack_scan_args,
 )
-from ._dispatch import register
+from ._dispatch import _caches_of_dispatch, register
 from ._quaxify import _Quaxify, quaxify
 from ._values import _is_value, _make_cache_finalizer, ArrayValue
 
@@ -378,6 +378,9 @@ def scan_quax(*args: ArrayValue | ArrayLike, jaxpr, **kwargs: Any) -> Any:
 # The leaf avals are part of the key because two values with the same aval and
 # tree structure can still hold differently shaped arrays (a LoRA's rank).
 _remat_quax_cache: dict[tuple, tuple] = {}
+_caches_of_dispatch.extend(
+    (_jit_quax_cache, _while_quax_cache, _scan_quax_cache, _remat_quax_cache)
+)
 
 
 def _remat_key_type(x: Any, /) -> Any:

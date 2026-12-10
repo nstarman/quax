@@ -383,3 +383,18 @@ def test_bound_methods_of_different_instances_warn():
     quax.register(primitive)(Rules().rule)
     with pytest.warns(UserWarning, match="replaces"):
         quax.register(primitive)(Rules().rule)
+
+
+def test_re_running_a_rule_with_an_array_default_is_quiet(recwarn):
+    primitive = _fresh("test_array_default")
+
+    def make():
+        def weighted_boxed(x: Boxed, w=jnp.ones(3)) -> Any:
+            return w
+
+        return weighted_boxed
+
+    quax.register(primitive)(make())
+    quax.register(primitive)(make())
+
+    assert not recwarn.list
