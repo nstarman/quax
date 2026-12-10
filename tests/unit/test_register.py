@@ -424,3 +424,19 @@ def test_an_annotation_that_raises_attributeerror_until_later(tmp_path, monkeypa
 
     out = quax.quaxify(lambda a: -a)(attr_mod.Later4(1.0))
     assert float(out.array) == -1.0
+
+
+def test_a_defaulted_positional_param_still_receives_a_primitive_param():
+    """As on main: `def rule(x, axes=None)` gets `axes` by keyword."""
+    primitive = _fresh("test_pok_default")
+    got: dict[str, Any] = {}
+
+    @quax.register(primitive)
+    def pok_boxed(x: Boxed, axes: Any = None) -> Any:
+        got["axes"] = axes
+        return x
+
+    function = quax._dispatch._rules[primitive]
+    method, _ = function.resolve_method((Boxed(1.0),))
+    method(Boxed(1.0), axes=(0,), out_sharding=None)
+    assert got == {"axes": (0,)}

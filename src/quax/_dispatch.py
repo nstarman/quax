@@ -49,7 +49,7 @@ def register(
 
     Keyword arguments are the parameters for this primitive, as passed to
     `prim.bind(... **params)`. A rule receives only the parameters it names
-    (as keyword-only arguments), or all of them if it takes
+    (keyword-only, or positional-or-keyword with a default), or all of them if it takes
     `**kwargs`. Primitives pass parameters a rule rarely needs (`mul_p` passes
     `out_dtype`), and JAX adds new ones between releases, so a rule need not
     accept them; an unnamed param is dropped only when it is `None` (a
@@ -180,12 +180,23 @@ def _named_params(sig: inspect.Signature, /) -> "frozenset[str] | None":
     params = sig.parameters.values()
     if any(p.kind is p.VAR_KEYWORD for p in params):
         return None
-    # Only keyword-only parameters: plum dispatches on every positional one.
-    return frozenset(p.name for p in params if p.kind is p.KEYWORD_ONLY)
+    # What a primitive param could reach by keyword before filtering existed:
+    # keyword-only parameters, and positional-or-keyword ones with a default
+    # (as on main; one without a default is an operand).
+    return frozenset(
+        p.name
+        for p in params
+        if p.kind is p.KEYWORD_ONLY
+        or (p.kind is p.POSITIONAL_OR_KEYWORD and p.default is not p.empty)
+    )
 
 
 def _filter(
-    fn: Callable[..., Any], sig: inspect.Signature, primitive: jexc.Primitive, /
+    fn: Callable[..., Any],
+    sig: inspect.Signature,
+    primitive: jexc.Primitive,
+    unwrap: "type[Value] | None" = None,
+    /,
 ) -> "Callable[[dict[str, Any]], dict[str, Any]] | None":
     """How to filter params for `fn`; `None` when it takes them all.
 
@@ -199,6 +210,8 @@ def _filter(
     if named is None:
         return None
     name = getattr(fn, "__name__", repr(fn))
+    if unwrap is not None:
+        name = f"{name} (unwrap={unwrap.__name__})"
 
     def keep(params: dict[str, Any], /) -> dict[str, Any]:
         if not params:
@@ -249,7 +262,7 @@ def _methods(
             )
             raise TypeError(msg) from err
         return [fn]
-    keep = _filter(fn, sig, primitive)
+    keep = _filter(fn, sig, primitive, unwrap)
     if unwrap is None:
         return [fn if keep is None else _filtering(fn, keep)]
     return _unwrapped(primitive, fn, sig, unwrap, keep)
