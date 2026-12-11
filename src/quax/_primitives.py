@@ -386,9 +386,9 @@ _caches_of_dispatch.extend(
 def _remat_key_type(x: Any, /) -> Any:
     """`x`'s type, for the cache key, with a hi type's lo types spelled out.
 
-    A hijax type need not compare its lo types (`UnitfulArrayTy` does not, so
-    that a sharding does not split dispatch), but the traced body depends on
-    them: on their shardings and on which manual axes they vary over.
+    A hijax type may leave its lo types out of its equality, but the traced
+    body depends on them: on their shardings and on which manual axes they vary
+    over.
     """
     aval = core.typeof(x)
     if hi_aval(x) is None:

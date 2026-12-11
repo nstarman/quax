@@ -398,3 +398,39 @@ def test_re_running_a_rule_with_an_array_default_is_quiet(recwarn):
     quax.register(primitive)(make())
 
     assert not recwarn.list
+
+
+def test_closures_over_helpers_over_different_values_warn():
+    primitive = _fresh("test_nested_closures")
+
+    def make(k):
+        def helper(x):
+            return x * k
+
+        def nested_boxed(x: Boxed) -> Any:
+            return helper(x)
+
+        return nested_boxed
+
+    quax.register(primitive)(make(1))
+    with pytest.warns(UserWarning, match="replaces"):
+        quax.register(primitive)(make(2))
+
+
+def test_a_rule_with_a_forward_reference_is_compared_later():
+    primitive = _fresh("test_forward_ref")
+
+    def first_fwd(x: "LaterBoxed") -> Any:  # noqa: F821
+        return 1
+
+    quax.register(primitive)(first_fwd)
+    globals()["LaterBoxed"] = Boxed
+    try:
+
+        def second_fwd(x: Boxed) -> Any:
+            return 2
+
+        with pytest.warns(UserWarning, match=r"second_fwd.* replaces .*first_fwd"):
+            quax.register(primitive)(second_fwd)
+    finally:
+        del globals()["LaterBoxed"]

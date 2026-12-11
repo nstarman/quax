@@ -216,11 +216,12 @@ class UnitfulArrayPspec(HiPspec):
         (spec,) = lo_specs
         return UnitfulArrayPspec(spec)
 
+    # As for the wrapped array: a cotangent swaps reduced and unreduced axes.
     def to_tangent_spec(self) -> "UnitfulArrayPspec":
-        return self
+        return UnitfulArrayPspec(self.spec.to_tangent_spec())
 
     def to_ct_spec(self) -> "UnitfulArrayPspec":
-        return self
+        return UnitfulArrayPspec(self.spec.to_ct_spec())
 
 
 @dataclass(frozen=True)
@@ -237,7 +238,8 @@ class UnitfulArrayTy(HiType):
     lo: Any = field(default=None, compare=False, repr=False)
     """The `ShapedArray` of the wrapped array, when it carries more than its
     shape and dtype: a sharding, or inside `shard_map` the mesh axes it varies
-    over. `None` means a plain `ShapedArray(shape, dtype)`."""
+    over. `None` means a plain `ShapedArray(shape, dtype)`, made when the type
+    is."""
 
     # Part of the type's identity, as a plain array's sharding and varying
     # axes are of its own: JAX caches traces by type, and a trace made for a
@@ -275,9 +277,15 @@ class UnitfulArrayTy(HiType):
     def lo_ty(self) -> list[Any]:  # list[ShapedArray]
         return [self._lo]
 
+    def __post_init__(self) -> None:
+        # Built once: a `ShapedArray` takes the mesh current when it is made,
+        # and the type's hash must not change with the mesh later.
+        if self.lo is None:
+            object.__setattr__(self, "lo", ShapedArray(self.shape, self.dtype))
+
     @property
     def _lo(self) -> Any:
-        return ShapedArray(self.shape, self.dtype) if self.lo is None else self.lo
+        return self.lo
 
     def lower_val(self, value: UnitfulArray) -> list[ArrayLike]:
         return [value.array]
@@ -458,7 +466,14 @@ def _matching_ct(aval: Any, ct: UnitfulArray, /) -> Any:
             )
             raise NotImplementedError(msg)
         ct = sum(ct)
-    return ct if isinstance(aval, UnitfulArrayTy) else unwrap(ct)
+    if isinstance(aval, UnitfulArrayTy):
+        return ct
+    # A weak scalar took its partner's dtype in the output; its cotangent is
+    # in its own dtype again.
+    plain = unwrap(ct)
+    if jax.typeof(plain).dtype != aval.dtype:
+        plain = jax.lax.convert_element_type(plain, aval.dtype)
+    return plain
 
 
 def _result_type(x_aval: Any, y_aval: Any, units: Units, /) -> UnitfulArrayTy:
@@ -905,14 +920,12 @@ class BroadcastInDim(_Differentiable):
         sharding: Any = None,
     ) -> None:
         self.in_avals = (q_aval,)
-        if sharding is None:
-            in_spec = dict(zip(broadcast_dimensions, _spec_of(q_aval), strict=True))
-            spec = tuple(in_spec.get(i) for i in range(len(shape)))
-        else:
-            spec = tuple(sharding.spec)
-        self.out_aval = _unitful_ty(
-            q_aval, shape, q_aval.dtype, q_aval.units, spec=spec
-        )
+        in_spec = dict(zip(broadcast_dimensions, _spec_of(q_aval), strict=True))
+        spec = tuple(in_spec.get(i) for i in range(len(shape)))
+        out_aval = _unitful_ty(q_aval, shape, q_aval.dtype, q_aval.units, spec=spec)
+        if sharding is not None:  # the result has exactly this sharding
+            out_aval = out_aval._with_lo(out_aval._lo.update(sharding=sharding))
+        self.out_aval = out_aval
         self.params = {
             "shape": shape,
             "broadcast_dimensions": broadcast_dimensions,

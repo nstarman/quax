@@ -185,17 +185,39 @@ def _replaced_rule(
     same definition again (a re-run notebook cell, say) is not a replacement.
     The signature is `None` when it cannot be worked out yet.
     """
+    _resolve_unresolved(primitive)
     if signature is None:
         try:
             signature = plum.Signature.from_callable(rule, precedence=precedence)
         except Exception:  # noqa: BLE001
             # An annotation plum cannot resolve yet (a forward reference): plum
-            # will resolve it lazily, and we cannot compare it now.
+            # will resolve it lazily. Compare it once it can be resolved.
+            _unresolved.setdefault(primitive, []).append((rule, precedence, origin))
             return None, []
     previous = _registered.get(primitive, {}).get(signature)
     if previous is None or _same_definition(previous, origin):
         return signature, []
     return signature, [(previous, signature)]
+
+
+# Rules whose signature could not be worked out when they were registered.
+_unresolved: dict[jexc.Primitive, list[tuple[Any, int, Any]]] = {}
+
+
+def _resolve_unresolved(primitive: jexc.Primitive, /) -> None:
+    """Record the rules for `primitive` whose annotations can be resolved now."""
+    pending = _unresolved.get(primitive)
+    if not pending:
+        return
+    still = []
+    for rule, precedence, origin in pending:
+        try:
+            signature = plum.Signature.from_callable(rule, precedence=precedence)
+        except Exception:  # noqa: BLE001
+            still.append((rule, precedence, origin))
+        else:
+            _registered.setdefault(primitive, {})[signature] = origin
+    _unresolved[primitive] = still
 
 
 def _warn_replaced(
@@ -225,20 +247,26 @@ def _warn_replaced(
     warnings.warn(msg, UserWarning, stacklevel=level)
 
 
-def _same_definition(a: Any, b: Any, /) -> bool:
+def _same_definition(a: Any, b: Any, seen: set | None = None, /) -> bool:
     """Whether `a` and `b` are one definition, perhaps executed twice.
 
     Re-running a notebook cell, or reloading a module, makes a new function
     object from the same source; that is not a replacement worth reporting.
     Functions are compared by their code (not by name: every lambda is called
     `<lambda>`), defaults and closures, so two closures a factory made over
-    different values are different rules.
+    different values are different rules. A function in a closure is compared
+    the same way; `seen` holds the pairs already being compared, as a rule may
+    refer to itself.
     """
     if a is b:
         return True
+    seen = set() if seen is None else seen
+    if (id(a), id(b)) in seen:
+        return True
+    seen.add((id(a), id(b)))
     if isinstance(a, functools.partial) and isinstance(b, functools.partial):
         return (
-            _same_definition(a.func, b.func)
+            _same_definition(a.func, b.func, seen)
             and _equal(a.args, b.args)
             and _equal(a.keywords, b.keywords)
         )
@@ -251,7 +279,7 @@ def _same_definition(a: Any, b: Any, /) -> bool:
         and _equal(
             getattr(a, "__kwdefaults__", None), getattr(b, "__kwdefaults__", None)
         )
-        and _same_closure(a, b)
+        and _same_closure(a, b, seen)
     )
 
 
@@ -272,7 +300,7 @@ def _code_key(code: Any, /) -> tuple:
     return (code.co_name, code.co_code, consts, code.co_names)
 
 
-def _same_closure(a: Any, b: Any, /) -> bool:
+def _same_closure(a: Any, b: Any, seen: set, /) -> bool:
     cells_a, cells_b = a.__closure__ or (), b.__closure__ or ()
     if len(cells_a) != len(cells_b):
         return False
@@ -280,10 +308,8 @@ def _same_closure(a: Any, b: Any, /) -> bool:
         x, y = _contents(cell_a), _contents(cell_b)
         if x is y or (x is cell_a and y is cell_b):  # the same, or both empty
             continue
-        # A function is compared by its code only, not by its own closure: a
-        # rule may refer to itself, and that comparison would never end.
-        if hasattr(x, "__code__") and hasattr(y, "__code__"):
-            if not _same_code(x, y):
+        if callable(x) and callable(y):
+            if not _same_definition(x, y, seen):
                 return False
         elif not _equal(x, y):
             return False

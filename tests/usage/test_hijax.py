@@ -686,3 +686,35 @@ def test_summing_a_small_integer_type_keeps_it(no_tracer_leak_check):
     assert jax.typeof(out).dtype == jnp.int8
     assert hijax.unwrap(out).dtype == jnp.int8
     assert jax.jit(hijax.sum)(q).array.dtype == jnp.int8
+
+
+def test_a_python_scalars_gradient_keeps_its_own_dtype():
+    q = hijax.wrap(jnp.ones(3, jnp.float16), ())
+
+    g = jax.grad(lambda s: hijax.unwrap(hijax.sum(hijax.mul(s, q))))(0.5)
+
+    assert g.dtype == jnp.float32
+
+
+def test_a_cotangent_spec_swaps_reduced_and_unreduced():
+    from jax.sharding import PartitionSpec as P
+
+    from quax.examples.hijax import UnitfulArrayPspec
+
+    spec = UnitfulArrayPspec(P("i", reduced={"j"}))
+
+    ct = spec.to_ct_spec()
+
+    assert ct.spec.unreduced == frozenset({"j"})
+    assert not ct.spec.reduced
+
+
+def test_a_type_hashes_the_same_inside_a_mesh():
+    from quax.examples.hijax import UnitfulArrayTy
+
+    ty = UnitfulArrayTy((4,), jnp.float32, ((meters, 1),))
+    mesh = jax.make_mesh((len(jax.devices()),), ("i",))
+    with jax.set_mesh(mesh):
+        assert hash(ty) == hash(ty)
+        inside = {ty}
+    assert ty in inside

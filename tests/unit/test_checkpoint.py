@@ -90,7 +90,7 @@ def test_differentiated_is_passed_through():
 
 
 def test_the_cache_key_includes_a_hi_types_lo_types():
-    """A hi type need not compare its lo types; the traced body depends on them."""
+    """A hi type may not compare its lo types; the traced body depends on them."""
     hijax = pytest.importorskip("quax.examples.hijax")
     from quax._primitives import _remat_key_type
 
