@@ -1,4 +1,4 @@
-# Use a custom kernel
+# How to use a custom kernel with a Quax type
 
 You have a hand-written kernel (Pallas, Triton, CUDA, or anything else behind an
 XLA custom call) and a Quax type, and you want them to work together. There are
@@ -18,7 +18,7 @@ Every route to a custom kernel ends in a single primitive in the jaxpr:
 | `jax_triton.triton_call` | `triton_kernel_call` |
 | A kernel exposed by a PJRT plugin, such as one for Apple GPUs | that plugin's custom-call primitive |
 
-Quax has no rule for any of these, so the [default rule](../examples/default_rules.md)
+Quax has no rule for any of these, so the [default rule](../tutorials/default_rules.md)
 applies: every `quax.Value` input is materialised, and the kernel runs on plain
 arrays.
 
@@ -155,7 +155,7 @@ print(quax.quaxify(fused_add)(z, y))  # no kernel in the jaxpr
 
 You then own the primitive's JVP, transpose and batching rules, as for any
 custom primitive. If the type should also have a lowering of its own, see
-[Quax and hijax](../hijax.md).
+[Quax and hijax](../explanation/hijax.md).
 
 ## Use a Quax type inside a kernel
 
@@ -188,7 +188,7 @@ primitives your rules emit, which is the usual Pallas constraint.
   `jax.custom_vjp`, as above.
 - **Call a `custom_vjp` kernel from a rule, not on a `Value`.** If a `Value` is
   passed straight into a `custom_vjp` function, the fwd and bwd rules run under
-  the Quax trace (see [Autodiff](../autodiff.md)). The forward pass works: the
+  the Quax trace (see [Autodiff](../explanation/autodiff.md)). The forward pass works: the
   kernel materialises its input. But a bwd rule written for plain arrays returns
   a plain-array cotangent for a `Value` input, and JAX rejects it because the
   cotangent must have the `Value`'s structure. Calling the kernel from a rule on

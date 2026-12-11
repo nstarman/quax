@@ -39,8 +39,8 @@ Reference implementations: [src/quax/examples/zero/_core.py](src/quax/examples/z
 (minimal) and [src/quax/examples/lora/_core.py](src/quax/examples/lora/_core.py) (advanced).
 
 [src/quax/examples/hijax/](src/quax/examples/hijax/) is the worked
-quax-plus-hijax combination. [docs/hijax.md](docs/hijax.md) tells a user when to
-reach for it; [docs/why-not-built-on-hijax.md](docs/why-not-built-on-hijax.md)
+quax-plus-hijax combination. [docs/explanation/hijax.md](docs/explanation/hijax.md) tells a user when to
+reach for it; [docs/explanation/why-not-built-on-hijax.md](docs/explanation/why-not-built-on-hijax.md)
 records why the two libraries are arranged this way.
 
 ## Testing Patterns
@@ -69,7 +69,7 @@ Tests use `(func_name, args, kw, expect_myarray)` parameter tuples. Common marks
 - **`_compat.py` version gates** — use `typeof` from `_compat` (not `jax.core.get_aval` directly); `_primitives.py` and `_compat.py` carry dual branches for JAX API differences across versions.
 - **Tests import across modules** — e.g. `from ..myarray import MyArray`; keep internal test imports relative.
 - **Pre-commit Pyright runs only on `src/`** — the pre-commit hook excludes `tests/`, even though `[tool.pyright]` includes it.
-- **Doctests are not collected.** `testpaths` lists `docs`, but no `--doctest-glob`/`--doctest-modules` is set, so examples in `docs/` and `src/` docstrings are never run. Verify them by hand when you change them. The exceptions are [README.md](README.md) and [skills/quax/SKILL.md](skills/quax/SKILL.md), whose `python` blocks are executed as individual tests by Sybil, wired up in [conftest.py](conftest.py).
+- **Doctests are not collected.** No `--doctest-glob`/`--doctest-modules` is set, so examples in `src/` docstrings never run. Markdown examples run through Sybil, wired up in [conftest.py](conftest.py): [README.md](README.md), [skills/quax/SKILL.md](skills/quax/SKILL.md), and the docs pages its `patterns` list (the tutorials, how-to guides, `start/` pages and most explanation pages). A docs page that is not listed, such as `explanation/sharp-bits.md` or the API pages, is not run; verify its examples by hand. Each `python` block is its own test, so a block must be runnable after the blocks above it on the same page.
 
 ## Dependencies
 

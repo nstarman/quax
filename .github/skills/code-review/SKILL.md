@@ -214,13 +214,13 @@ checked.** What it cannot check, and what review must:
   `✅ test: ...`, `⚡️ perf: ...`, `build(deps): ...`.
 - Pre-commit runs pyright on `src/` only, so type errors in `tests/` reach CI
   unreviewed.
-- **Doctests are not collected.** Examples in `README.md`, `docs/`, and `src/`
-  docstrings never run — a PR changing one has not tested it, and the diff needs
-  reading on that basis. The exceptions are
-  [README.md](../../../README.md) and
-  [skills/quax/SKILL.md](../../../skills/quax/SKILL.md), whose `python` blocks
-  are executed as individual tests by Sybil, wired up in
-  [conftest.py](../../../conftest.py).
+- **Doctests are not collected.** Examples in `src/` docstrings never run — a
+  PR changing one has not tested it, and the diff needs reading on that basis.
+  Markdown examples run through Sybil, wired up in
+  [conftest.py](../../../conftest.py): [README.md](../../../README.md),
+  [skills/quax/SKILL.md](../../../skills/quax/SKILL.md), and the docs pages its
+  `patterns` list. A docs page it does not list, such as
+  `docs/explanation/sharp-bits.md` or the API pages, is not run.
 
 ## Further reading
 

@@ -63,10 +63,17 @@ pytest_collect_file = Sybil(
         "hijax.md",
         "hijax-limits.md",
         "how-to/*.md",
+        "start/*.md",
         "tutorials/*.md",
         "how-quaxify-works.md",
-        "faq.md",
     ],
-    excludes=["examples/*/README.md"],
+    # The tutorial notebooks, converted to Markdown for the docs build, are
+    # gitignored build output rather than sources.
+    excludes=[
+        "examples/*/README.md",
+        "tutorials/custom_rules.md",
+        "tutorials/default_rules.md",
+        "tutorials/redispatch.md",
+    ],
     setup=setup,
 ).pytest()

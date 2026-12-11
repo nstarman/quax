@@ -3,7 +3,7 @@
 *Everything on this page was reproduced on a real JAX. It covers
 [`quax.experimental.hijax`](api/experimental.md) and the worked type in
 [`quax.examples.hijax`](api/hijax.md). Read it before you choose the
-[combination](hijax.md#which-should-you-use): most of these limits come from
+[combination](../explanation/hijax.md#which-should-you-use): most of these limits come from
 JAX, not from Quax, and Quax cannot remove them.*
 
 ## Stability
@@ -86,7 +86,7 @@ consequences are the price of the combination.
 
 If you need the whole ecosystem and do not need a distinct cotangent type, the
 pytree version of your type is the better choice; see
-[Quax and hijax](hijax.md#which-should-you-use).
+[Quax and hijax](../explanation/hijax.md#which-should-you-use).
 
 ## Errors and the unsupported
 

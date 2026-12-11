@@ -58,7 +58,7 @@ get is metadata recomputed for the derivative — Quax has no way to know what y
 metadata means, or how the chain rule ought to act on it. If that transformation
 matters to you, either track it outside the gradient, or move it out of the
 pytree and into the JAX type, where a cotangent type can differ from its primal:
-see [Transform metadata under autodiff](how-to/transform-metadata-under-autodiff.md).
+see [Transform metadata under autodiff](../how-to/transform-metadata-under-autodiff.md).
 
 ## Custom derivative rules
 

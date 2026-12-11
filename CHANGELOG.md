@@ -31,11 +31,11 @@ backported to v0.4.x are listed at the end.
     wrapped in a Quax type, so unmodified `jnp` code runs and the units appear in
     the jaxpr.
   - `quaxify` no longer leaks a `_QuaxTracer` inside a hijax value in its output.
-  - New docs: [Quax and hijax](docs/hijax.md),
-    [what does not work with a hijax value](docs/hijax-limits.md),
+  - New docs: [Quax and hijax](docs/explanation/hijax.md),
+    [what does not work with a hijax value](docs/reference/hijax-limits.md),
     [build a hijax value](docs/how-to/build-a-hijax-value.md),
     [transform metadata under autodiff](docs/how-to/transform-metadata-under-autodiff.md)
-    and [why Quax is not built on hijax](docs/why-not-built-on-hijax.md).
+    and [why Quax is not built on hijax](docs/explanation/why-not-built-on-hijax.md).
 - **One registration API** ([#312](https://github.com/nstarman/quax/pull/312)).
   `quax.register` gains an `unwrap=` option, so a rule can be written against
   the hijax leaf and Quax handles unwrapping and re-wrapping:

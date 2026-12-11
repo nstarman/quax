@@ -1,4 +1,4 @@
-# Resolve an ambiguous rule
+# How to resolve an ambiguous rule
 
 You called a quaxified function and plum could not decide which of your rules
 to use:
@@ -73,5 +73,5 @@ in.
 
 ## See also
 
-The [advanced tutorial](../examples/redispatch.ipynb) works through why the
+The [advanced tutorial](../tutorials/redispatch.md) works through why the
 ambiguity arises, if you want the reasoning rather than the fix.
