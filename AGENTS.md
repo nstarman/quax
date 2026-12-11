@@ -70,7 +70,6 @@ Tests use `(func_name, args, kw, expect_myarray)` parameter tuples. Common marks
 - **Tests import across modules** — e.g. `from ..myarray import MyArray`; keep internal test imports relative.
 - **Pre-commit Pyright runs only on `src/`** — the pre-commit hook excludes `tests/`, even though `[tool.pyright]` includes it.
 - **Doctests are not collected.** No `--doctest-glob`/`--doctest-modules` is set, so examples in `src/` docstrings never run. Markdown examples run through Sybil, wired up in [conftest.py](conftest.py): [README.md](README.md), [skills/quax/SKILL.md](skills/quax/SKILL.md), and the docs pages its `patterns` list (the tutorials, how-to guides, `start/` pages and most explanation pages). A docs page that is not listed, such as `explanation/sharp-bits.md` or the API pages, is not run; verify its examples by hand. Each `python` block is its own test, so a block must be runnable after the blocks above it on the same page.
-- **`custom_jvp` rules are keyed by a private JAX string** — `quax.register(some_custom_jvp)` keys `_rules` by `_compat.fun_sourceinfo(fn)` and `process_custom_jvp_call` matches it against `fun.debug_info.func_src_info`. If JAX changes either, every `custom_jvp` rule silently stops firing; `tests/unit/test_register_custom_jvp.py` catches it.
 
 ## Dependencies
 
