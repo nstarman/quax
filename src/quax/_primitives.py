@@ -87,11 +87,23 @@ def jit_quax(
     return entry[1](leaves)  # call without Quax; jax.jit reuses compiled kernel
 
 
-# Cache for while_quax: (id(cond_jaxpr), id(body_jaxpr), val_treedef)
+# Cache for while_quax: (id(cond_jaxpr), id(body_jaxpr), cond_treedef,
+#   body_treedef, val_treedef, leaf types)
 #   -> (cond_wref, body_wref, quax_cond_jaxpr, quax_body_jaxpr, val_treedef)
 # entry[0]/entry[1] are weakrefs; their finalizers evict the entry when either
 # original jaxpr is collected, preventing unbounded growth.
 _while_quax_cache: dict[tuple, tuple] = {}
+
+
+def _leaf_types(leaves: Any) -> tuple[Any, ...]:
+    """The JAX types of flat leaves, for a cache key.
+
+    A pytree structure does not fix its leaves' shapes and dtypes: one `Value`
+    class can hold int16 leaves in one call and int32 leaves in the next (with
+    the same `aval()`, so the same outer jaxpr). A quaxified body traced for
+    one set of leaf types is wrong for another, so the types are part of the key.
+    """
+    return tuple(core.typeof(x) for x in leaves)
 
 
 # One retrace settles a wrapper change; anything still moving after that is not
@@ -169,7 +181,14 @@ def while_quax(
     init_val_leaves, val_treedef = jtu.tree_flatten(init_vals)
 
     # The quaxified jaxprs depend on the consts' types as well as the carry's.
-    key = (id(cond_jaxpr), id(body_jaxpr), cond_treedef, body_treedef, val_treedef)
+    key = (
+        id(cond_jaxpr),
+        id(body_jaxpr),
+        cond_treedef,
+        body_treedef,
+        val_treedef,
+        _leaf_types((*cond_leaves, *body_leaves, *init_val_leaves)),
+    )
     entry = _while_quax_cache.get(key)
     if entry is None:
         quax_body_fn = quaxify(jexc.jaxpr_as_fun(body_jaxpr))
@@ -271,7 +290,8 @@ def cond_quax(
     return jtu.tree_unflatten(out_trees[0], out_val)
 
 
-# Cache for scan_quax: (id(jaxpr), consts_treedef, carry_treedef, xs_treedef)
+# Cache for scan_quax: (id(jaxpr), consts_treedef, carry_treedef, xs_treedef,
+#   leaf types)
 #   -> (jaxpr_wref, quax_jaxpr, out_treedef, nc, nv)
 # nc/nv = number of flat consts/carry leaves.
 # entry[0] is a weakref; the finalizer evicts the entry when the jaxpr is
@@ -319,7 +339,13 @@ def scan_quax(*args: ArrayValue | ArrayLike, jaxpr, **kwargs: Any) -> Any:
     nc = len(consts_flat)
     nv = len(carry_flat)
 
-    key = (id(jaxpr), c_tree, v_tree, x_tree)
+    key = (
+        id(jaxpr),
+        c_tree,
+        v_tree,
+        x_tree,
+        _leaf_types((*consts_flat, *carry_flat, *xs_flat)),
+    )
     entry = _scan_quax_cache.get(key)
     if entry is None:
         # Trace the body against one abstract per-step slice of each xs (its
