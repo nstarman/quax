@@ -456,3 +456,38 @@ def test_two_definitions_under_one_name_warn():
     quax.register(primitive)(rules[0])
     with pytest.warns(UserWarning, match="replaces"):
         quax.register(primitive)(rules[1])
+
+
+@pytest.mark.filterwarnings("ignore:Could not resolve the type hint")
+def test_a_rule_with_an_unhashable_annotation_registers():
+    from typing import Annotated
+
+    primitive = _fresh("test_unhashable")
+
+    def annotated_boxed(x: Annotated[Boxed, {"a": 1}]) -> Any:
+        return 1
+
+    quax.register(primitive)(annotated_boxed)
+
+    assert len(quax._dispatch._rules[primitive].methods) == 1
+
+
+def test_re_running_a_decorated_module_level_rule_is_quiet(recwarn):
+    primitive = _fresh("test_decorated_rerun")
+    source = (
+        "import functools\n"
+        "def deco(f):\n"
+        "    @functools.wraps(f)\n"
+        "    def wrapper(*a, **k):\n"
+        "        return f(*a, **k)\n"
+        "    return wrapper\n"
+        "@deco\n"
+        "def decorated_rule(x: Boxed) -> Any:\n"
+        "    return 1\n"
+    )
+    for _ in range(2):
+        namespace = {"__name__": "notebook_cell", "Boxed": Boxed, "Any": Any}
+        exec(compile(source, "<cell>", "exec"), namespace)  # noqa: S102
+        quax.register(primitive)(namespace["decorated_rule"])
+
+    assert not recwarn.list

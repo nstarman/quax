@@ -196,6 +196,14 @@ def _replaced_rule(
             return [], []
     else:
         signatures = [signature]
+    try:
+        for sig in signatures:
+            hash(sig)
+    except TypeError:
+        # An annotation that cannot be hashed (`Annotated[T, {...}]`): plum
+        # never hashes signatures, so it registers fine, but it cannot be
+        # looked up here. Such a rule is not checked.
+        return [], []
     return signatures, _replacing(primitive, signatures, origin)
 
 
@@ -277,6 +285,9 @@ def _same_definition(a: Any, b: Any, /) -> bool:
     """
     if a is b:
         return True
+    # Through decorators (`functools.wraps`, a runtime type checker), which
+    # return a new closure on every run.
+    a, b = inspect.unwrap(a), inspect.unwrap(b)
     return (
         isinstance(a, types.FunctionType)
         and isinstance(b, types.FunctionType)

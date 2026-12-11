@@ -101,10 +101,18 @@ def test_the_cache_key_includes_a_hi_types_lo_types():
 
 
 def test_checkpoint_of_plain_arrays_is_bound_as_is():
-    f = quax.quaxify(jax.checkpoint(lambda a, b: a * b))
-    jaxpr = jax.make_jaxpr(f)(jnp.ones(3), jnp.ones(3))
-    (eqn,) = _remat_eqns(jaxpr)
-    assert len(eqn.invars) == 2  # no consts added by a re-trace
+    """The rule's own all-plain branch, which `quaxify`'s fast path usually skips."""
+    from quax._primitives import remat_quax
+
+    (eqn,) = _remat_eqns(
+        jax.make_jaxpr(jax.checkpoint(lambda a, b: a * b))(jnp.ones(3), jnp.ones(3))
+    )
+    jaxpr = jax.make_jaxpr(lambda a, b: remat_quax(a, b, **eqn.params))(
+        jnp.ones(3), jnp.ones(3)
+    )
+
+    (new,) = _remat_eqns(jaxpr)
+    assert new.params["jaxpr"] is eqn.params["jaxpr"]  # bound as is, not retraced
 
 
 def test_a_rule_registered_later_is_used_by_a_checkpointed_body():
