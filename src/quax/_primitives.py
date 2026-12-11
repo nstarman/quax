@@ -22,7 +22,7 @@ from ._compat import (
     scan_bind_params,
     unpack_scan_args,
 )
-from ._dispatch import _caches_of_dispatch, register
+from ._dispatch import _bind_when_dense, _caches_of_dispatch, register
 from ._quaxify import _Quaxify, quaxify
 from ._values import _is_value, _make_cache_finalizer, ArrayValue
 
@@ -394,6 +394,9 @@ def _remat_key_type(x: Any, /) -> Any:
     if hi_aval(x) is None:
         return aval
     return (aval, tuple(aval.lo_ty()))
+
+
+_bind_when_dense.add(remat_p)
 
 
 @register(remat_p)

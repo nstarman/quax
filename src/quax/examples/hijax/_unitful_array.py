@@ -887,9 +887,13 @@ class IntPow(_Differentiable):
         if self.y == 0:
             # `0 * q**-1` is NaN where `q` is zero, but the derivative of a
             # constant is zero everywhere. Build the zero with the right type.
+            # From `other`, so that it keeps `other`'s sharding and varying axes.
             units = mul_units(inv_units(units_of(jax.typeof(q))), units_of(other_aval))
-            return wrap(jnp.zeros(other_aval.shape, other_aval.dtype), units)
-        scale = wrap(jnp.asarray(self.y, other_aval.dtype), ())
+            base = unwrap(other) if isinstance(other_aval, UnitfulArrayTy) else other
+            return wrap(base * jnp.zeros((), other_aval.dtype), units)
+        # A plain scale: a 0-d hijax value would trip JAX's `shard_map`, which
+        # cannot hold one as a residual (see docs/reference/hijax-limits.md).
+        scale = jnp.asarray(self.y, other_aval.dtype)
         return mul(scale, mul(int_pow(q, self.y - 1), other))
 
     def batch(self, axis_data: Any, args: Any, dims: Any) -> Any:

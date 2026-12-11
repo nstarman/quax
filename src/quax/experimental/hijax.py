@@ -42,7 +42,7 @@ from jax._src.ad_util import add_jaxvals_p
 from jaxtyping import ArrayLike
 
 from .._compat import hi_aval, JAX_VERSION
-from .._dispatch import _default_process, register
+from .._dispatch import _bind_when_dense, _default_process, register
 from .._quaxify import quaxify
 from .._values import ArrayValue, Value, ValueLike
 
@@ -260,6 +260,10 @@ def _rewrap(cls: type[HiValue], args: tuple[Any, ...], leaf: Any, /) -> HiValue:
 # ---------------------------------------------------------------------------
 # Rules every hi value gets
 # ---------------------------------------------------------------------------
+
+
+# Two plain cotangents are summed as JAX would; only a `HiValue` needs a rule.
+_bind_when_dense.add(add_jaxvals_p)
 
 
 @register(add_jaxvals_p)

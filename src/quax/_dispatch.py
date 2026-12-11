@@ -31,6 +31,9 @@ _registered: dict[jexc.Primitive, dict[plum.Signature, Any]] = {}
 # Sentinel for "no matching rule; fall through to _default_process".
 _DISPATCH_MISS = object()
 _dispatch_cache: dict[tuple, Any] = {}
+# Primitives with rules whose all-dense case is a plain bind, so `quaxify`'s
+# fast path may still bind them directly when every operand is a plain array.
+_bind_when_dense: set[jexc.Primitive] = set()
 # Caches elsewhere (the quaxified bodies of `jit`, `scan`, ...) that hold
 # results of dispatch, and so must be emptied when a rule is registered.
 _caches_of_dispatch: list[dict] = []

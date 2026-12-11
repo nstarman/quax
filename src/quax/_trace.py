@@ -15,6 +15,7 @@ from jax.interpreters.ad import Zero
 
 from ._compat import hi_aval, JAX_GE_0_9_2, JAX_GE_0_11_0, to_ct_aval, typeof
 from ._dispatch import (
+    _bind_when_dense,
     _default_process,
     _dispatch_cache,
     _DISPATCH_MISS,
@@ -122,7 +123,7 @@ class _QuaxTrace(
         # to the parent trace.  This avoids per-call allocations of
         # _DenseArrayValue objects, the plum lookup, _default_process, and the
         # materialise loop — the common case when quaxify wraps pure-JAX code.
-        if primitive not in _rules:
+        if primitive not in _rules or primitive in _bind_when_dense:
             tag = self.tag
             arrays: list[Any] = []
             for t in tracers:

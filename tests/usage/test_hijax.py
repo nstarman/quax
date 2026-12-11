@@ -930,3 +930,29 @@ def test_an_unreduced_output_under_a_replicated_out_spec_is_refused():
 
     with pytest.raises(ValueError, match="require replication"):
         ty.unshard(None, True, UnitfulArrayPspec(P()))
+
+
+@pytest.mark.parametrize("y", [0, 2, 3])
+def test_grad_of_a_power_across_shard_map(no_tracer_leak_check, y):
+    from jax.sharding import NamedSharding, PartitionSpec as P
+
+    from quax.examples.hijax import UnitfulArrayPspec
+
+    n = len(jax.devices())
+    mesh = jax.make_mesh((n,), ("x",))
+    a = jax.device_put(jnp.arange(1.0, 2.0 * n + 1), NamedSharding(mesh, P("x")))
+    # Summed outside, not with `psum`: JAX's leak checker reports a false leak
+    # for `psum` in a `shard_map` under `grad`, plain arrays included.
+    power = jax.shard_map(
+        lambda t: hijax.unwrap(hijax.int_pow(t, y)),
+        mesh=mesh,
+        in_specs=UnitfulArrayPspec(P("x")),
+        out_specs=P("x"),
+    )
+    with jax.set_mesh(mesh):
+        g = jax.jit(jax.grad(lambda a: jnp.sum(power(hijax.wrap(a, meters)))))(a)
+
+    assert jnp.allclose(
+        hijax.unwrap(g) if isinstance(g, UnitfulArray) else g,
+        y * a ** (y - 1) if y else jnp.zeros_like(a),
+    )
