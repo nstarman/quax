@@ -98,7 +98,8 @@ pytree version of your type is the better choice; see
   `convert_element_type`.
 - Registering a function with no positional parameters is refused. Registering
   a second rule with the same signature and precedence for a primitive replaces
-  the first, and warns where it happens.
+  the first, and warns where it happens. A rule whose annotations cannot be
+  resolved yet (a forward reference) is not checked.
 - Broadcasting in the example is limited to a scalar against an array. A scalar
   operand under `vmap` is broadcast to its peers' shape for you.
 

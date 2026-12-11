@@ -19,6 +19,7 @@ from typing import Any
 import jax
 import jax.lax as lax
 from jax._src import core as jax_core
+from jax._src.ad_util import add_jaxvals_p
 
 import quax
 from quax.experimental.hijax import HiValue
@@ -115,6 +116,20 @@ quax.register(lax.integer_pow_p, unwrap=Unitful)(lambda q, *, y, **kw: hi.int_po
 quax.register(lax.reduce_sum_p, unwrap=Unitful)(
     lambda q, *, axes, **kw: hi.sum(q, axes)
 )
+
+
+# Autodiff sums cotangents with `add_any`. One that JAX started as plain zeros
+# (a `scan` accumulator, say) is added in the other one's units: the generic
+# `HiValue` rule would add it as a dimensionless array, a unit error.
+def _add_cotangents(x: Any, y: Any, /) -> Any:
+    if not isinstance(x, UnitfulArray):
+        x = hi.wrap(x, jax.typeof(y).units)
+    elif not isinstance(y, UnitfulArray):
+        y = hi.wrap(y, jax.typeof(x).units)
+    return hi.add(x, y)
+
+
+quax.register(add_jaxvals_p, unwrap=Unitful)(_add_cotangents)
 # `jnp` inserts `pvary` to make a replicated operand vary over the same
 # `shard_map` axes as the other operand.
 quax.register(jax_core.pvary_p, unwrap=Unitful)(

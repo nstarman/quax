@@ -313,7 +313,11 @@ class UnitfulArrayTy(HiType):
         # Of this very type: the array's sharding, and inside `shard_map` the
         # axes it varies over. Through `wrap`, so that under a trace the zero
         # is a value in the jaxpr rather than a constant holding a tracer.
-        zeros = jnp.zeros(self.shape, self.dtype, out_sharding=_explicit_sharding(self))
+        # Outside `jax.set_mesh` an abstract sharding cannot be placed on
+        # devices (an eager `scan` makes a zero here), so it is left out.
+        in_mesh = not jax.sharding.get_abstract_mesh().empty
+        sharding = _explicit_sharding(self) if in_mesh else None
+        zeros = jnp.zeros(self.shape, self.dtype, out_sharding=sharding)
         return pcast_varying(wrap(zeros, self.units), _lo_varying(self._lo))
 
     def vspace_add(self, x: UnitfulArray, y: UnitfulArray) -> UnitfulArray:

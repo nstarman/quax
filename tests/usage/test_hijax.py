@@ -764,3 +764,30 @@ def test_jit_grad_of_an_unused_hijax_argument(no_tracer_leak_check):
     )(q, q)
 
     assert jnp.array_equal(hijax.unwrap(g), jnp.zeros(4))
+
+
+def test_grad_inside_quaxify_through_a_scan_with_units(no_tracer_leak_check):
+    """Scan's cotangent accumulator starts as plain zeros; it takes the units."""
+    x = Unitful(jnp.arange(3.0), meters)
+
+    def f(x):
+        carry, _ = jax.lax.scan(lambda c, _: (c + x, None), x, None, length=2)
+        return jnp.sum(carry * x)
+
+    g = quax.quaxify(jax.grad(f))(x)
+
+    assert jnp.allclose(g.array, 6 * jnp.arange(3.0))
+
+
+def test_an_eager_scan_over_a_sharded_value_outside_a_mesh(no_tracer_leak_check):
+    from jax.sharding import NamedSharding, PartitionSpec as P
+
+    n = len(jax.devices())
+    mesh = jax.make_mesh((n,), ("i",))
+    xs = jax.device_put(jnp.ones((3, 2 * n)), NamedSharding(mesh, P(None, "i")))
+
+    out = quax.quaxify(
+        lambda xs: jax.lax.scan(lambda c, x: (c, x * x), 0.0, xs, length=3)[1]
+    )(Unitful(xs, meters))
+
+    assert out.array.shape == (3, 2 * n)

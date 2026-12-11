@@ -417,25 +417,6 @@ def test_closures_over_helpers_over_different_values_warn():
         quax.register(primitive)(make(2))
 
 
-def test_a_rule_with_a_forward_reference_is_compared_later():
-    primitive = _fresh("test_forward_ref")
-
-    def first_fwd(x: "LaterBoxed") -> Any:  # noqa: F821
-        return 1
-
-    quax.register(primitive)(first_fwd)
-    globals()["LaterBoxed"] = Boxed
-    try:
-
-        def second_fwd(x: Boxed) -> Any:
-            return 2
-
-        with pytest.warns(UserWarning, match=r"second_fwd.* replaces .*first_fwd"):
-            quax.register(primitive)(second_fwd)
-    finally:
-        del globals()["LaterBoxed"]
-
-
 def test_replacing_the_short_signature_of_a_defaulted_rule_warns():
     primitive = _fresh("test_defaulted_sig")
 
@@ -464,20 +445,14 @@ def test_lambdas_differing_in_a_constant_type_or_a_name_warn(first, second):
         quax.register(primitive, unwrap=_Unwrapping)(second)
 
 
-def test_a_forward_reference_that_resolves_over_an_earlier_rule_warns():
-    primitive = _fresh("test_fwd_over")
+def test_a_rule_with_a_forward_reference_registers_quietly(recwarn):
+    """Its signature cannot be known yet, so it is not checked, nor refused."""
+    primitive = _fresh("test_forward_ref")
 
-    def earlier_boxed(x: Boxed) -> Any:
+    def fwd_boxed(x: "NotYetDefined") -> Any:  # noqa: F821
         return 1
 
-    def later_fwd(x: "LaterBoxed2") -> Any:  # noqa: F821
-        return 2
+    quax.register(primitive)(fwd_boxed)
+    quax.register(primitive)(fwd_boxed)
 
-    quax.register(primitive)(earlier_boxed)
-    quax.register(primitive)(later_fwd)
-    globals()["LaterBoxed2"] = Boxed
-    try:
-        with pytest.warns(UserWarning, match=r"later_fwd.* replaces .*earlier_boxed"):
-            quax.register(primitive)(lambda x, y: x)  # any later registration
-    finally:
-        del globals()["LaterBoxed2"]
+    assert not recwarn.list

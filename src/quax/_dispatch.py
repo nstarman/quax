@@ -185,13 +185,12 @@ def _replaced_rule(
     same definition again (a re-run notebook cell, say) is not a replacement.
     The list of signatures is empty when they cannot be worked out yet.
     """
-    _resolve_unresolved(primitive)
     if signature is None:
         signatures = _signatures(rule, precedence)
         if signatures is None:
             # An annotation plum cannot resolve yet (a forward reference): plum
-            # will resolve it lazily. Compare it once it can be resolved.
-            _unresolved.setdefault(primitive, []).append((rule, precedence, origin))
+            # resolves it lazily, at the first dispatch, and only then could a
+            # replacement be seen. Such a rule is not checked.
             return [], []
     else:
         signatures = [signature]
@@ -225,31 +224,6 @@ def _replacing(
         for sig in signatures
         if sig in seen and not _same_definition(seen[sig], origin)
     ]
-
-
-# Rules whose signature could not be worked out when they were registered.
-_unresolved: dict[jexc.Primitive, list[tuple[Any, int, Any]]] = {}
-
-
-def _resolve_unresolved(primitive: jexc.Primitive, /) -> None:
-    """Record the rules for `primitive` that can be resolved now.
-
-    Warns about what each replaced, which plum did when it resolved them.
-    """
-    pending = _unresolved.get(primitive)
-    if not pending:
-        return
-    still = []
-    for rule, precedence, origin in pending:
-        signatures = _signatures(rule, precedence)
-        if signatures is None:
-            still.append((rule, precedence, origin))
-            continue
-        if replaced := _replacing(primitive, signatures, origin):
-            _warn_replaced(primitive, origin, replaced)
-        for sig in signatures:
-            _registered.setdefault(primitive, {})[sig] = origin
-    _unresolved[primitive] = still
 
 
 def _warn_replaced(
