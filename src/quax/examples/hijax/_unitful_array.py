@@ -184,7 +184,7 @@ class UnitfulArray(metaclass=_UnitfulArrayMeta):
         return mul(other, self)
 
     def __neg__(self) -> "UnitfulArray":
-        return mul(-1, self)
+        return _negate(self)
 
 
 @dataclass(frozen=True)
@@ -361,7 +361,10 @@ class UnitfulArrayTy(HiType):
         if check_vma:
             # JAX checks the replication `out_specs` promise for a plain
             # `PartitionSpec` only, so a hijax output's has to be checked here.
+            # Axes an enclosing `shard_map` made manual may vary freely, as
+            # JAX's own check allows.
             named = {n for e in spec.spec if e is not None for n in _names(e)}
+            named |= set(getattr(mesh, "manual_axes", ()))
             if extra := set(self._lo.mat.varying) - named:
                 axes = ", ".join(sorted(map(str, extra)))
                 msg = (
@@ -400,7 +403,7 @@ class UnitfulArrayTy(HiType):
         return mul(y, x)
 
     def _neg(self, x: Any) -> Any:
-        return mul(-1, x)
+        return _negate(x)
 
     # -- printing
     def str_short(self, short_dtypes: bool = False, **kwargs: Any) -> str:
@@ -921,7 +924,11 @@ class Sum(_Differentiable):
         # own transpose does: summing gathered it, and broadcasting back must
         # scatter it again.
         g = instantiate_zeros(g)
-        return (broadcast_in_dim(g, q_aval.shape, kept, _explicit_sharding(q_aval)),)
+        return (
+            broadcast_in_dim(
+                g, q_aval.shape, kept, _explicit_sharding(q_aval.to_ct_aval())
+            ),
+        )
 
     def batch(self, axis_data: Any, args: Any, dims: Any) -> Any:
         (q,), spec = _batched(axis_data.size, args, dims)
@@ -1050,7 +1057,13 @@ def _negate(x: Any, /) -> Any:
     `q - 0.5` stays in `q`'s dtype; `mul(-1, 0.5)` would make it a strong
     float32 first.
     """
-    return mul(-1, x) if isinstance(jax.typeof(x), UnitfulArrayTy) else -x
+    aval = jax.typeof(x)
+    if not isinstance(aval, UnitfulArrayTy):
+        return -x
+    if jnp.issubdtype(aval.dtype, jnp.unsignedinteger):
+        # -1 does not fit; its wrapped-around value negates the same way.
+        return mul(np.array(-1).astype(aval.dtype), x)
+    return mul(-1, x)
 
 
 def _lo_varying(aval: Any, /) -> frozenset:

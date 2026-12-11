@@ -849,3 +849,62 @@ def test_checkpoint_keeps_a_hijax_value_the_body_makes(no_tracer_leak_check):
 
     assert isinstance(out, UnitfulArray)
     assert jax.typeof(out).units == ((meters, 1),)
+
+
+def test_negating_an_unsigned_array_wraps_around_like_jnp():
+    q = hijax.wrap(jnp.ones(3, jnp.uint8), meters)
+
+    assert jnp.array_equal(hijax.unwrap(-q), -jnp.ones(3, jnp.uint8))
+
+
+def test_nested_shard_map_allows_the_outer_manual_axis(no_tracer_leak_check):
+    from jax.sharding import PartitionSpec as P
+
+    from quax.examples.hijax import UnitfulArrayPspec
+
+    n = len(jax.devices())
+    if n < 4:
+        pytest.skip("needs four devices")
+    mesh = jax.make_mesh((2, n // 2), ("i", "j"))
+    from jax.sharding import NamedSharding
+
+    x = hijax.wrap(
+        jax.device_put(jnp.arange(4.0 * n).reshape(4, n), NamedSharding(mesh, P("i"))),
+        meters,
+    )
+
+    def body(x):  # manual over "i" here; the inner one adds "j"
+        inner = jax.shard_map(
+            lambda x: x,
+            in_specs=UnitfulArrayPspec(P()),
+            out_specs=UnitfulArrayPspec(P()),  # names no axis; varies over "i"
+            axis_names={"j"},
+        )
+        return inner(x)
+
+    outer = jax.jit(
+        jax.shard_map(
+            body,
+            mesh=mesh,
+            in_specs=UnitfulArrayPspec(P("i")),
+            out_specs=UnitfulArrayPspec(P("i")),
+            axis_names={"i"},
+        )
+    )
+
+    assert jnp.array_equal(hijax.unwrap(outer(x)), hijax.unwrap(x))
+
+
+def test_adding_cotangents_of_a_type_without_vspace_add_falls_back():
+    """As for any primitive with no rule: `HiValue.default` refuses, naming it."""
+    from quax.examples.hijax import UnitfulArrayTy
+    from quax.experimental.hijax import add_any_hivalue_hivalue
+
+    x = Unitful(jnp.arange(3.0), ())
+    original = UnitfulArrayTy.vspace_add
+    try:
+        del UnitfulArrayTy.vspace_add  # as a type with plain tangents would be
+        with pytest.raises(ValueError, match="add_any"):
+            add_any_hivalue_hivalue(x, x)
+    finally:
+        UnitfulArrayTy.vspace_add = original

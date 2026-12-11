@@ -263,7 +263,7 @@ def _rewrap(cls: type[HiValue], args: tuple[Any, ...], leaf: Any, /) -> HiValue:
 
 
 @register(add_jaxvals_p)
-def add_any_hivalue_hivalue(x: HiValue, y: HiValue, /) -> HiValue:
+def add_any_hivalue_hivalue(x: HiValue, y: HiValue, /) -> Any:
     """Accumulate two cotangents, with the hi type's own `vspace_add`.
 
     `jax.grad` *inside* `quaxify` sums the cotangents of a value used more than
@@ -271,8 +271,12 @@ def add_any_hivalue_hivalue(x: HiValue, y: HiValue, /) -> HiValue:
     `HiValue`s. The hi type already says how to add two of its values, since
     hijax's own autodiff needs the same thing.
     """
-    leaf = jax.typeof(x.leaf).vspace_add(x.leaf, y.leaf)
-    return _rewrap(type(x), (x, y), leaf)
+    ty = jax.typeof(x.leaf)
+    if type(ty).vspace_add is HiType.vspace_add:
+        # Only a type whose tangents are themselves hi must define it; for any
+        # other, do what Quax does for a primitive with no rule.
+        return type(x).default(add_jaxvals_p, (x, y), {})
+    return _rewrap(type(x), (x, y), ty.vspace_add(x.leaf, y.leaf))
 
 
 @register(add_jaxvals_p)

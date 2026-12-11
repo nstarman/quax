@@ -471,3 +471,32 @@ def test_re_running_a_rule_with_a_nan_constant_is_quiet(recwarn):
     quax.register(primitive)(make())
 
     assert not recwarn.list
+
+
+def test_closures_over_arrays_of_different_shapes_warn():
+    primitive = _fresh("test_shapes")
+
+    def make(c):
+        def shaped_boxed(x: Boxed) -> Any:
+            return c
+
+        return shaped_boxed
+
+    quax.register(primitive)(make(jnp.array(2.0)))
+    with pytest.warns(UserWarning, match="replaces"):
+        quax.register(primitive)(make(jnp.array([2.0])))
+
+
+def test_a_rule_with_varargs_and_a_default_is_not_misreported(recwarn):
+    primitive = _fresh("test_varargs_default")
+
+    def with_rest(x: Boxed, y: int = 1, *rest: int) -> Any:
+        return 1
+
+    def without(x: Boxed) -> Any:
+        return 2
+
+    quax.register(primitive)(with_rest)
+    quax.register(primitive)(without)
+
+    assert not [w for w in recwarn.list if "replaces" in str(w.message)]

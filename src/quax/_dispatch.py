@@ -220,7 +220,9 @@ def _signatures(rule: Any, precedence: int, /) -> "list[plum.Signature] | None":
     )
     types = tuple(signature.types)
     return [signature] + [
-        plum.Signature(*types[: len(types) - k], precedence=precedence)
+        plum.Signature(
+            *types[: len(types) - k], varargs=signature.varargs, precedence=precedence
+        )
         for k in range(1, min(defaulted, len(types)) + 1)
     ]
 
@@ -360,12 +362,17 @@ def _equal(x: Any, y: Any, /) -> bool:
         )
     if isinstance(x, dict) and isinstance(y, dict):
         return x.keys() == y.keys() and all(_equal(x[k], y[k]) for k in x)
+    if hasattr(x, "shape") or hasattr(y, "shape"):  # arrays: `==` broadcasts
+        try:
+            return (
+                getattr(x, "shape", None) == getattr(y, "shape", None)
+                and getattr(x, "dtype", None) == getattr(y, "dtype", None)
+                and bool(np.array_equal(x, y))  # pyright: ignore[reportArgumentType]
+            )
+        except Exception:  # noqa: BLE001
+            return False
     try:
         return bool(x == y)
-    except Exception:  # noqa: BLE001  (an array: `==` is elementwise)
-        pass
-    try:
-        return bool(np.array_equal(x, y))  # pyright: ignore[reportArgumentType]
     except Exception:  # noqa: BLE001
         return False
 
