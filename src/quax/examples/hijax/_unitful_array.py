@@ -887,10 +887,12 @@ class IntPow(_Differentiable):
         if self.y == 0:
             # `0 * q**-1` is NaN where `q` is zero, but the derivative of a
             # constant is zero everywhere. Build the zero with the right type.
-            # From `other`, so that it keeps `other`'s sharding and varying axes.
+            # Like `other`, so that it keeps `other`'s sharding and varying axes,
+            # but not from its values: `inf * 0` would be NaN.
             units = mul_units(inv_units(units_of(jax.typeof(q))), units_of(other_aval))
             base = unwrap(other) if isinstance(other_aval, UnitfulArrayTy) else other
-            return wrap(base * jnp.zeros((), other_aval.dtype), units)
+            zeros = pcast_varying(jnp.zeros_like(base), _varying(base))
+            return wrap(zeros, units)
         # A plain scale: a 0-d hijax value would trip JAX's `shard_map`, which
         # cannot hold one as a residual (see docs/reference/hijax-limits.md).
         scale = jnp.asarray(self.y, other_aval.dtype)
@@ -1137,9 +1139,10 @@ def int_pow(q: UnitfulArray, y: int, /) -> UnitfulArray:
 
 def sum(q: UnitfulArray, axes: tuple[int, ...] | None = None, /) -> UnitfulArray:  # noqa: A001
     """Sum a unitful array over `axes`, or over every axis if `axes` is `None`."""
+    ndim = len(jax.typeof(q).shape)
     if axes is None:
-        axes = tuple(builtins.range(len(jax.typeof(q).shape)))
-    return Sum(jax.typeof(q), tuple(axes))(q)
+        axes = tuple(builtins.range(ndim))
+    return Sum(jax.typeof(q), tuple(a % ndim if ndim else a for a in axes))(q)
 
 
 def broadcast_in_dim(

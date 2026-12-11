@@ -491,3 +491,18 @@ def test_re_running_a_decorated_module_level_rule_is_quiet(recwarn):
         quax.register(primitive)(namespace["decorated_rule"])
 
     assert not recwarn.list
+
+
+def test_two_cells_defining_one_name_warn():
+    """Jupyter names a cell's file by its contents, so two cells differ there."""
+    primitive = _fresh("test_two_cells")
+    rules = []
+    for i, body in enumerate(("1", "2")):
+        namespace = {"__name__": "__main__", "Boxed": Boxed, "Any": Any}
+        source = f"def _(x: Boxed) -> Any:\n    return {body}\n"
+        exec(compile(source, f"<ipython-input-{i}>", "exec"), namespace)  # noqa: S102
+        rules.append(namespace["_"])
+
+    quax.register(primitive)(rules[0])
+    with pytest.warns(UserWarning, match="replaces"):
+        quax.register(primitive)(rules[1])

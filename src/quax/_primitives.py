@@ -173,7 +173,18 @@ def while_quax(
     init_val_leaves, val_treedef = jtu.tree_flatten(init_vals)
 
     # The quaxified jaxprs depend on the consts' types as well as the carry's.
-    key = (id(cond_jaxpr), id(body_jaxpr), cond_treedef, body_treedef, val_treedef)
+    # The leaves' types too: two Values of one treedef can differ in shape (a
+    # `LoraArray`'s rank), and the traced body depends on that.
+    key = (
+        id(cond_jaxpr),
+        id(body_jaxpr),
+        cond_treedef,
+        body_treedef,
+        val_treedef,
+        tuple(
+            _remat_key_type(x) for x in (*cond_leaves, *body_leaves, *init_val_leaves)
+        ),
+    )
     entry = _while_quax_cache.get(key)
     if entry is None:
         quax_body_fn = quaxify(jexc.jaxpr_as_fun(body_jaxpr))
@@ -323,7 +334,13 @@ def scan_quax(*args: ArrayValue | ArrayLike, jaxpr, **kwargs: Any) -> Any:
     nc = len(consts_flat)
     nv = len(carry_flat)
 
-    key = (id(jaxpr), c_tree, v_tree, x_tree)
+    key = (
+        id(jaxpr),
+        c_tree,
+        v_tree,
+        x_tree,
+        tuple(_remat_key_type(x) for x in (*consts_flat, *carry_flat, *xs_flat)),
+    )
     entry = _scan_quax_cache.get(key)
     if entry is None:
         # Trace the body against one abstract per-step slice of each xs (its

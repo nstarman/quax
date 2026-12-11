@@ -143,3 +143,30 @@ def test_a_rule_registered_later_is_used_by_a_checkpointed_body():
     assert not isinstance(first, Tagged)
     assert isinstance(second, Tagged)
     assert second.tag == 2
+
+
+def test_a_scan_body_reused_with_a_value_of_another_rank():
+    """The quaxified body is cached; a LoraArray's rank changes its arrays' shapes."""
+
+    def body(w, x):
+        return w, w @ x
+
+    def run(w):
+        return jax.lax.scan(body, w, jnp.ones((2, 4)))[1]
+
+    for rank in (1, 2):
+        w = LoraArray(jnp.ones((4, 4)), rank=rank, key=jax.random.key(0))
+        out = quax.quaxify(run)(w)
+        assert out.shape == (2, 4)
+
+
+def test_a_while_loop_body_reused_with_a_value_of_another_rank():
+    def run(w):
+        return jax.lax.while_loop(
+            lambda c: c[1] < 2, lambda c: (c[0], c[1] + 1), (w, 0)
+        )
+
+    for rank in (1, 2):
+        w = LoraArray(jnp.ones((4, 4)), rank=rank, key=jax.random.key(0))
+        out, n = quax.quaxify(run)(w)
+        assert n == 2

@@ -956,3 +956,21 @@ def test_grad_of_a_power_across_shard_map(no_tracer_leak_check, y):
         hijax.unwrap(g) if isinstance(g, UnitfulArray) else g,
         y * a ** (y - 1) if y else jnp.zeros_like(a),
     )
+
+
+def test_the_derivative_of_a_zeroth_power_is_zero_even_for_an_inf_tangent():
+    _, t = jax.jvp(
+        lambda a: hijax.unwrap(hijax.int_pow(hijax.wrap(a, meters), 0)),
+        (jnp.array([1.0, 2.0]),),
+        (jnp.array([jnp.inf, 1.0]),),
+    )
+    assert jnp.array_equal(t, jnp.zeros(2))
+
+
+def test_sum_over_a_negative_axis():
+    q = hijax.wrap(jnp.ones((2, 3)), meters)
+
+    out = hijax.sum(q, (-1,))
+
+    assert jax.typeof(out).shape == (2,)
+    assert jnp.array_equal(hijax.unwrap(out), jnp.full(2, 3.0))

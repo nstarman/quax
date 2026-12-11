@@ -295,9 +295,10 @@ def _same_definition(a: Any, b: Any, /) -> bool:
         and b.__closure__ is None
         and "<" not in a.__qualname__  # not a lambda, nor local to a function
         and (a.__module__, a.__qualname__) == (b.__module__, b.__qualname__)
-        # Not two definitions under one name (`def _` twice in a file); the
-        # file name is left out, as a re-run notebook cell gets a new one.
+        # Not two definitions under one name (`def _` twice in a file, or in two
+        # notebook cells, which Jupyter names by their contents).
         and a.__code__.co_firstlineno == b.__code__.co_firstlineno
+        and a.__code__.co_filename == b.__code__.co_filename
     )
 
 
