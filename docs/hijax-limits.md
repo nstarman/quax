@@ -94,8 +94,8 @@ pytree version of your type is the better choice; see
 ## Errors and the unsupported
 
 - An operation with no registered rule raises "Refusing to materialise <type> in
-  `<primitive>`", naming the primitive. `quaxify(jax.grad(f))` on a hijax
-  value fails on `add_any`, and mixed dtypes fail on `convert_element_type`.
+  `<primitive>`", naming the primitive. Mixed dtypes fail on
+  `convert_element_type`.
 - Registering a function with no positional parameters is refused. Registering
   a second rule with the same signature and precedence for a primitive replaces
   the first, and warns where it happens.

@@ -718,3 +718,49 @@ def test_a_type_hashes_the_same_inside_a_mesh():
         assert hash(ty) == hash(ty)
         inside = {ty}
     assert ty in inside
+
+
+def test_a_varying_value_meets_a_varying_plain_array(no_tracer_leak_check):
+    """`jnp` asks to make it vary over axes it already varies over."""
+    from jax.sharding import NamedSharding, PartitionSpec as P
+
+    from quax.examples.hijax import UnitfulArrayPspec
+
+    n = len(jax.devices())
+    mesh = jax.make_mesh((n,), ("i",))
+    a = jax.device_put(jnp.arange(2.0 * n), NamedSharding(mesh, P("i")))
+    f = jax.jit(
+        jax.shard_map(
+            quax.quaxify(lambda a, c: a * c),
+            mesh=mesh,
+            in_specs=(UnitfulArrayPspec(P("i")), P("i")),
+            out_specs=UnitfulArrayPspec(P("i")),
+        )
+    )
+
+    out = f(Unitful(a, meters), a)
+
+    assert jnp.allclose(out.array, a * a)
+
+
+def test_a_zero_has_the_type_it_was_made_from(no_tracer_leak_check):
+    from jax.sharding import AxisType, NamedSharding, PartitionSpec as P
+
+    n = len(jax.devices())
+    mesh = jax.make_mesh((n,), ("i",), axis_types=(AxisType.Explicit,))
+    with jax.set_mesh(mesh):
+        q = hijax.wrap(
+            jax.device_put(jnp.ones(2 * n), NamedSharding(mesh, P("i"))), meters
+        )
+        ty = jax.typeof(q)
+        assert jax.typeof(ty.vspace_zero()) == ty
+
+
+def test_jit_grad_of_an_unused_hijax_argument(no_tracer_leak_check):
+    q = hijax.wrap(jnp.ones(4), meters)
+
+    g = jax.jit(
+        jax.grad(lambda q, r: hijax.unwrap(hijax.sum(hijax.mul(q, q))), argnums=1)
+    )(q, q)
+
+    assert jnp.array_equal(hijax.unwrap(g), jnp.zeros(4))

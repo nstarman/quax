@@ -137,7 +137,7 @@ def _register_raw(
     warned about it unless `warn` is false.
     """
     origin = rule if origin is None else origin
-    key, replaced = _replaced_rule(primitive, rule, precedence, signature, origin)
+    keys, replaced = _replaced_rule(primitive, rule, precedence, signature, origin)
     try:
         existing_rule = _rules[primitive]
     except KeyError:
@@ -163,7 +163,7 @@ def _register_raw(
         cache.clear()
     # Recorded, and reported, only once plum has the rule: a warning raised as
     # an error must not leave this record out of step with plum.
-    if key is not None:
+    for key in keys:
         _registered.setdefault(primitive, {})[key] = origin
     if replaced and warn:
         _warn_replaced(primitive, origin, replaced)
@@ -177,27 +177,54 @@ def _replaced_rule(
     signature: "plum.Signature | None",
     origin: Any,
     /,
-) -> tuple["plum.Signature | None", list[tuple[Any, "plum.Signature"]]]:
-    """`rule`'s signature, and the `(earlier rule, signature)` it would replace.
+) -> tuple[list["plum.Signature"], list[tuple[Any, "plum.Signature"]]]:
+    """`rule`'s signatures, and the `(earlier rule, signature)`s it would replace.
 
     Plum keeps one method per signature (precedence included), so a second rule
     with the same signature replaces the first without a word. Registering the
     same definition again (a re-run notebook cell, say) is not a replacement.
-    The signature is `None` when it cannot be worked out yet.
+    The list of signatures is empty when they cannot be worked out yet.
     """
     _resolve_unresolved(primitive)
     if signature is None:
-        try:
-            signature = plum.Signature.from_callable(rule, precedence=precedence)
-        except Exception:  # noqa: BLE001
+        signatures = _signatures(rule, precedence)
+        if signatures is None:
             # An annotation plum cannot resolve yet (a forward reference): plum
             # will resolve it lazily. Compare it once it can be resolved.
             _unresolved.setdefault(primitive, []).append((rule, precedence, origin))
-            return None, []
-    previous = _registered.get(primitive, {}).get(signature)
-    if previous is None or _same_definition(previous, origin):
-        return signature, []
-    return signature, [(previous, signature)]
+            return [], []
+    else:
+        signatures = [signature]
+    return signatures, _replacing(primitive, signatures, origin)
+
+
+def _signatures(rule: Any, precedence: int, /) -> "list[plum.Signature] | None":
+    """The signatures plum registers `rule` under, or `None` if not resolvable yet.
+
+    A positional parameter with a default gives one signature with it and one
+    without, as plum does.
+    """
+    try:
+        signature = plum.Signature.from_callable(rule, precedence=precedence)
+    except Exception:  # noqa: BLE001
+        return None
+    try:
+        from plum._signature import append_default_args
+
+        return list(append_default_args(signature, rule))
+    except Exception:  # noqa: BLE001  (plum moved it; the full one will do)
+        return [signature]
+
+
+def _replacing(
+    primitive: jexc.Primitive, signatures: list["plum.Signature"], origin: Any, /
+) -> list[tuple[Any, "plum.Signature"]]:
+    seen = _registered.get(primitive, {})
+    return [
+        (seen[sig], sig)
+        for sig in signatures
+        if sig in seen and not _same_definition(seen[sig], origin)
+    ]
 
 
 # Rules whose signature could not be worked out when they were registered.
@@ -205,18 +232,23 @@ _unresolved: dict[jexc.Primitive, list[tuple[Any, int, Any]]] = {}
 
 
 def _resolve_unresolved(primitive: jexc.Primitive, /) -> None:
-    """Record the rules for `primitive` whose annotations can be resolved now."""
+    """Record the rules for `primitive` that can be resolved now.
+
+    Warns about what each replaced, which plum did when it resolved them.
+    """
     pending = _unresolved.get(primitive)
     if not pending:
         return
     still = []
     for rule, precedence, origin in pending:
-        try:
-            signature = plum.Signature.from_callable(rule, precedence=precedence)
-        except Exception:  # noqa: BLE001
+        signatures = _signatures(rule, precedence)
+        if signatures is None:
             still.append((rule, precedence, origin))
-        else:
-            _registered.setdefault(primitive, {})[signature] = origin
+            continue
+        if replaced := _replacing(primitive, signatures, origin):
+            _warn_replaced(primitive, origin, replaced)
+        for sig in signatures:
+            _registered.setdefault(primitive, {})[sig] = origin
     _unresolved[primitive] = still
 
 
@@ -296,8 +328,11 @@ def _same_code(a: Any, b: Any, /) -> bool:
 
 
 def _code_key(code: Any, /) -> tuple:
-    consts = tuple(_code_key(c) if hasattr(c, "co_code") else c for c in code.co_consts)
-    return (code.co_name, code.co_code, consts, code.co_names)
+    # A constant with its type, as `1 == 1.0 == True`.
+    consts = tuple(
+        _code_key(c) if hasattr(c, "co_code") else (type(c), c) for c in code.co_consts
+    )
+    return (code.co_name, code.co_code, consts, code.co_names, code.co_varnames)
 
 
 def _same_closure(a: Any, b: Any, seen: set, /) -> bool:

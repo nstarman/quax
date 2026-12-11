@@ -310,7 +310,11 @@ class UnitfulArrayTy(HiType):
     # Required because the tangent type is itself a hi type: autodiff needs to
     # instantiate and accumulate values of it.
     def vspace_zero(self) -> UnitfulArray:
-        return UnitfulArray(jnp.zeros(self.shape, self.dtype), self.units)
+        # Of this very type: the array's sharding, and inside `shard_map` the
+        # axes it varies over. Through `wrap`, so that under a trace the zero
+        # is a value in the jaxpr rather than a constant holding a tracer.
+        zeros = jnp.zeros(self.shape, self.dtype, out_sharding=_explicit_sharding(self))
+        return pcast_varying(wrap(zeros, self.units), _lo_varying(self._lo))
 
     def vspace_add(self, x: UnitfulArray, y: UnitfulArray) -> UnitfulArray:
         return add(x, y)
@@ -1031,6 +1035,11 @@ def _negate(x: Any, /) -> Any:
     return mul(-1, x) if isinstance(jax.typeof(x), UnitfulArrayTy) else -x
 
 
+def _lo_varying(aval: Any, /) -> frozenset:
+    mat = getattr(aval, "mat", None)
+    return frozenset() if mat is None else mat.varying
+
+
 def _varying(x: Any, /) -> frozenset:
     """The `shard_map` mesh axes `x` varies over; empty outside one."""
     mat = getattr(jax.typeof(x), "mat", None)
@@ -1069,6 +1078,7 @@ def _names(entry: Any, /) -> tuple:
 
 def pcast_varying(x: Any, axes: frozenset, /) -> Any:
     """Make `x` vary over `axes` too, inside `shard_map` (JAX's `pvary`)."""
+    axes = frozenset(axes) - _varying(x)  # `pcast` refuses an axis already varying
     if not axes:
         return x
     names = tuple(sorted(axes, key=str))

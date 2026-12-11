@@ -434,3 +434,50 @@ def test_a_rule_with_a_forward_reference_is_compared_later():
             quax.register(primitive)(second_fwd)
     finally:
         del globals()["LaterBoxed"]
+
+
+def test_replacing_the_short_signature_of_a_defaulted_rule_warns():
+    primitive = _fresh("test_defaulted_sig")
+
+    def two_boxed(x: Boxed, y: Boxed | None = None) -> Any:
+        return 2
+
+    def one_boxed(x: Boxed) -> Any:
+        return 1
+
+    quax.register(primitive)(two_boxed)
+    with pytest.warns(UserWarning, match=r"one_boxed.* replaces .*two_boxed"):
+        quax.register(primitive)(one_boxed)
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        (lambda x, y: x * 2, lambda x, y: x * 2.0),
+        (lambda q, *, axes, **kw: (q, axes), lambda q, *, axis, **kw: (q, axis)),
+    ],
+)
+def test_lambdas_differing_in_a_constant_type_or_a_name_warn(first, second):
+    primitive = _fresh("test_const_type")
+    quax.register(primitive, unwrap=_Unwrapping)(first)
+    with pytest.warns(UserWarning, match="replaces"):
+        quax.register(primitive, unwrap=_Unwrapping)(second)
+
+
+def test_a_forward_reference_that_resolves_over_an_earlier_rule_warns():
+    primitive = _fresh("test_fwd_over")
+
+    def earlier_boxed(x: Boxed) -> Any:
+        return 1
+
+    def later_fwd(x: "LaterBoxed2") -> Any:  # noqa: F821
+        return 2
+
+    quax.register(primitive)(earlier_boxed)
+    quax.register(primitive)(later_fwd)
+    globals()["LaterBoxed2"] = Boxed
+    try:
+        with pytest.warns(UserWarning, match=r"later_fwd.* replaces .*earlier_boxed"):
+            quax.register(primitive)(lambda x, y: x)  # any later registration
+    finally:
+        del globals()["LaterBoxed2"]
