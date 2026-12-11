@@ -164,7 +164,7 @@ jobs:
           tests/unit/test_experimental_hijax.py
           tests/unit/test_hijax_interop.py
           tests/usage/test_hijax.py
-          docs/hijax.md docs/how-to
+          docs/explanation/hijax.md docs/how-to
 
   integration:
     name: Integration tests

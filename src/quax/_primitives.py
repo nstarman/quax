@@ -98,7 +98,7 @@ _while_quax_cache: dict[tuple, tuple] = {}
 # a structure a single traced body can represent.
 _MAX_CARRY_RETRACES: Final = 3
 
-_SHARP_BITS_URL: Final = "https://nstarman.github.io/quax/sharp-bits/"
+_SHARP_BITS_URL: Final = "https://nstarman.github.io/quax/explanation/sharp-bits/"
 
 _CARRY_METADATA_CHANGED: Final = (
     "`{primitive}` carry changed structure: the body was given\n"

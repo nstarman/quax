@@ -1,4 +1,4 @@
-# Recover a gradient JAX computes as NaN
+# How to recover a gradient JAX computes as NaN
 
 Some functions have a finite derivative that the chain rule cannot reach, because
 an intermediate step is singular and the singularity cancels only afterwards:
@@ -96,7 +96,7 @@ Indexing is the usual way to trip on this: `theta[0]` is not one primitive but
 `slice_p` followed by `squeeze_p`, and neither is `sub_p`. Register those too, or
 keep the singular stretch free of indexing.
 
-[Sharp bits](../sharp-bits.md) covers the general shape of this failure. If you
+[Sharp bits](../explanation/sharp-bits.md) covers the general shape of this failure. If you
 would rather it be loud, raise from `materialise` instead of returning the array
 -- an unhandled primitive is then an error rather than a silent `nan`.
 
@@ -105,4 +105,4 @@ would rather it be loud, raise from `materialise` instead of returning the array
 The pattern needs an *exact* inverse pair, one that cancels symbolically:
 `exp`/`log` here, and equally `square`/`sqrt`, or a custom pair of your own. It
 does not help where the limit is finite but the expression does not cancel; that
-is what [`jax.custom_jvp`](../autodiff.md#custom-derivative-rules) is for.
+is what [`jax.custom_jvp`](../explanation/autodiff.md#custom-derivative-rules) is for.

@@ -1,4 +1,4 @@
-# Build a hijax value from scratch
+# How to build a hijax value from scratch
 
 [Transform metadata under autodiff](transform-metadata-under-autodiff.md) says
 *why* you would. This page is a complete, runnable walk-through of *how*, in
@@ -6,7 +6,7 @@ small pieces: a `Tagged` array that carries a string `tag` in its **type**, with
 one binary operation. Change the type's `to_ct_aval` to get a cotangent type of
 your own.
 
-Everything below is experimental: see [what does not work](../hijax-limits.md)
+Everything below is experimental: see [what does not work](../reference/hijax-limits.md)
 before you commit.
 
 ## Who owns what

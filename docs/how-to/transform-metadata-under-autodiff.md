@@ -1,4 +1,4 @@
-# Transform metadata under autodiff
+# How to transform metadata under autodiff
 
 Quax gives a cotangent the primal's pytree structure, static fields included, so
 your metadata comes back through `jax.grad` unchanged. Usually that is what you
@@ -6,7 +6,7 @@ want. Sometimes it is wrong: a length differentiates to a per-length gradient, a
 probability to a log-odds, a quantity in one frame to a covector in the dual.
 
 To make metadata transform, move it off the pytree and into the JAX *type*. This
-guide assumes you have read [Quax and hijax](../hijax.md) and decided the cost is
+guide assumes you have read [Quax and hijax](../explanation/hijax.md) and decided the cost is
 worth it.
 
 ## Check whether you need to build anything
@@ -33,7 +33,7 @@ print(jax.grad(squared)(length).units)  # ((m, -1),)
 ```
 
 The gradient is per metre, not in metres. Compare
-[`quax.examples.unitful`](../api/unitful.md), the same physics as a pytree, which
+[`quax.examples.unitful`](../reference/api/unitful.md), the same physics as a pytree, which
 returns `{m: 1}`.
 
 ## Add an operation to a type that already exists
@@ -55,7 +55,7 @@ print(quax.quaxify(lambda a: -a)(length).units)  # ((m, 1),)
 If the operation is *not* expressible with the existing primitives, you need a
 new `HiPrim` first — a typing rule, an implementation, and a rule for each
 transformation you will apply to it. Weigh that against
-[what hijax costs](../hijax.md#what-it-costs) before committing.
+[what hijax costs](../explanation/hijax.md#what-it-costs) before committing.
 
 <!--- skip: end -->
 
@@ -63,7 +63,7 @@ transformation you will apply to it. Weigh that against
 
 [Build a hijax value from scratch](build-a-hijax-value.md) is a complete, runnable
 skeleton of all of this. In outline there are three steps. Copy the structure from
-[`quax.examples.hijax`](../api/hijax.md), which is the reference implementation
+[`quax.examples.hijax`](../reference/api/hijax.md), which is the reference implementation
 for all of this.
 
 **Write the hijax type.** Subclass `HiType` with the three lowering methods

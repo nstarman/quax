@@ -38,7 +38,7 @@ jobs:
         run: uv sync --no-default-groups --group docs --locked
 
       - name: Convert notebooks to Markdown
-        run: uv run --frozen jupyter nbconvert --to markdown docs/examples/*.ipynb --output-dir docs/examples/
+        run: uv run --frozen jupyter nbconvert --to markdown docs/tutorials/*.ipynb --output-dir docs/tutorials/
 
       - name: Build docs
         run: uv run --frozen zensical build --clean
@@ -64,7 +64,7 @@ jobs:
         run: uv sync --no-default-groups --group docs --locked
 
       - name: Convert notebooks to Markdown
-        run: uv run --frozen jupyter nbconvert --to markdown docs/examples/*.ipynb --output-dir docs/examples/
+        run: uv run --frozen jupyter nbconvert --to markdown docs/tutorials/*.ipynb --output-dir docs/tutorials/
 
       - name: Build docs
         run: uv run --frozen zensical build --clean

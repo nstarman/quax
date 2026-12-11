@@ -64,8 +64,15 @@ except TypeError as e:
     print(str(e).splitlines()[0])  # `lax.scan` carry changed structure: the body was given
 ```
 
-`lax.cond` does not need this: its branches are traced separately and compared,
-so a disagreement is caught rather than absorbed.
+`lax.while_loop` and `lax.scan` both check this; `lax.fori_loop` reports as
+whichever of the two it lowered to. `lax.cond` does not need the check: its
+branches are traced separately and compared, so a disagreement is caught rather
+than absorbed.
+
+The check does not fire when the body *materialises* its carry away. That is the
+ordinary fallback for a value with no matching rule: the result is honestly a
+plain array rather than a `Value` wearing the wrong metadata, so there is nothing
+to warn about.
 
 Keeping the carry stable is the fix, and
 [Sharp bits](sharp-bits.md#a-loop-carry-cannot-change-its-metadata) covers what

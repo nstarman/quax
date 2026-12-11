@@ -19,6 +19,4 @@ For a user who only wants to LoRA'ify only part of their model, the underlying [
 
 ## Example
 
-Here's a copy of the LoRA example from the README again:
-
---8<-- ".lora-example.md"
+[Quickstart](../../start/quickstart.md) applies `loraify` to a linear layer and calls it.

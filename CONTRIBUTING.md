@@ -92,7 +92,7 @@ Make your changes. You can then build the documentation by doing
 **Using uv:**
 
 ```bash
-uv run jupyter nbconvert --to markdown docs/examples/*.ipynb --output-dir docs/examples/
+uv run jupyter nbconvert --to markdown docs/tutorials/*.ipynb --output-dir docs/tutorials/
 uv run zensical serve
 ```
 
@@ -100,7 +100,7 @@ uv run zensical serve
 
 ```bash
 pip install -e . --dependency-groups docs
-jupyter nbconvert --to markdown docs/examples/*.ipynb --output-dir docs/examples/
+jupyter nbconvert --to markdown docs/tutorials/*.ipynb --output-dir docs/tutorials/
 zensical serve
 ```
 

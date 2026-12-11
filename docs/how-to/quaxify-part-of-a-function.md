@@ -1,4 +1,4 @@
-# Quaxify only some arguments
+# How to quaxify only some arguments
 
 By default `quax.quaxify` takes every `Value` you pass and handles it. Sometimes
 you want one to travel *through* untouched — most often so it reaches a nested

@@ -68,9 +68,10 @@ grad = jax.grad(lambda v: quax.quaxify(kinetic_energy)(mass, v).array)(velocity)
 print(type(grad).__name__, grad.units)  # Unitful {m: 1, s: -1}
 ```
 
-The gradient came back as a `Unitful` rather than a bare array, so your type
-survives the backward pass. Its units are the velocity's, which is not the same
-thing as the derivative's — [Autodiff](../autodiff.md) covers why.
+Notice that the gradient came back as a `Unitful` rather than a bare array, so
+your type survives the backward pass. Notice too that its units are the
+velocity's, `{m: 1, s: -1}`, not the units the derivative is measured in. The
+first link at the end of this page says why.
 
 ## What you did
 
@@ -80,8 +81,9 @@ user-facing surface: build values, wrap the function, read the result.
 
 Where to go next:
 
-- [Sharp bits](../sharp-bits.md) — where a type stops surviving, and why.
-- [How-to guides](../how-to/resolve-an-ambiguous-rule.md) — for when you hit a
-  specific problem.
-- [Custom rules](../examples/custom_rules.ipynb) — if you now want to write a
-  type of your own.
+- [Autodiff](../explanation/autodiff.md) — why the gradient carried the
+  velocity's units rather than the derivative's.
+- [Sharp bits](../explanation/sharp-bits.md) — where a type stops surviving, and
+  why.
+- [How-to guides](../how-to/index.md) — for when you hit a specific problem.
+- [Custom rules](custom_rules.md) — if you now want to write a type of your own.

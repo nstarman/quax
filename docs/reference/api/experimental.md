@@ -8,8 +8,8 @@ lists the known limits, the tested JAX versions and what is promised.
 
 Plumbing for building a `quax.Value` around a
 [hijax](https://docs.jax.dev/en/latest/301/hijax-types.html) type.
-[Quax and hijax](../hijax.md#which-should-you-use) covers when to reach for it,
-[the how-to](../how-to/transform-metadata-under-autodiff.md) covers how, and
+[Quax and hijax](../../explanation/hijax.md#which-should-you-use) covers when to reach for it,
+[the how-to](../../how-to/transform-metadata-under-autodiff.md) covers how, and
 [`quax.examples.hijax`](hijax.md) is a worked type built on this module.
 
 Doubly experimental: `jax.experimental.hijax` is itself experimental and has
