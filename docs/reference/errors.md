@@ -26,6 +26,11 @@ Messages are quoted from the source of `quax` and `quax.experimental.hijax`.
     **Fix.** Make the body return the same structure it is given. See
     [Control flow](../explanation/control-flow.md#how-it-works).
 
+`` a unitful array's shard_map spec must be a UnitfulArrayPspec, got <spec>; … ``
+:   **When.** A `quax.examples.hijax` unitful array is given a plain
+    `PartitionSpec` in `jax.shard_map`'s `in_specs` or `out_specs`.
+    **Fix.** Wrap it: `UnitfulArrayPspec(P(...))`.
+
 `` `lax.while_loop` carry changed its number of arrays inside the body, so it cannot be bound against the initial carry. ``
 :   **When.** After the carry structure settles, it flattens to a different number
     of arrays than the initial carry.
@@ -127,6 +132,15 @@ Messages are quoted from the source of `quax` and `quax.experimental.hijax`.
     **Fix.** Register a rule for the operation. See
     [Sharp bits](../explanation/sharp-bits.md#a-type-that-refuses-to-materialise-stops-there).
 
+`` shard_map out_specs <spec> require replication over <axes>, but this <type> output varies (or is unreduced) over it. ``
+:   **When.** A `quax.examples.hijax` unitful array leaves a `jax.shard_map`
+    through an `out_specs` entry that does not name a mesh axis the value
+    varies over.
+    **Cause.** JAX checks this promise for a plain `PartitionSpec` only, so the
+    example type checks it for its own outputs.
+    **Fix.** Name the axis in the spec, or reduce over it (`jax.lax.psum`)
+    before returning.
+
 ## `ImportError`
 
 `` quax.experimental.hijax needs jax>=<floor> for `jax.experimental.hijax` (found jax==<version>). … ``
@@ -144,6 +158,20 @@ Messages are quoted from the source of `quax` and `quax.experimental.hijax`.
     **Cause.** Usually an Equinox newer than this version of Quax supports.
     Results are unaffected; tracing code with many `Value`s is slower.
     **Fix.** Install an Equinox version this Quax supports, or upgrade Quax.
+
+`` UserWarning: `<new rule>` replaces `<earlier rule>` as the rule for `<primitive>` with signature <signature>, so the earlier rule will no longer be used there. … ``
+:   **When.** `quax.register` is given a rule with the same signature and
+    `precedence` as one already registered for `<primitive>`. With `unwrap=`,
+    one warning covers every operand combination the call replaced. The
+    warning points at the second registration.
+    **Cause.** Plum keeps one rule per signature, so the new rule silently
+    took the earlier one's place. Registering the same function object again,
+    or re-running the same module-level definition (a notebook cell), does not
+    warn; a lambda, closure or partial registered again does. A rule whose
+    annotations cannot be resolved yet (a forward reference) is not checked.
+    **Fix.** If the replacement is intended, ignore or filter the warning.
+    Otherwise give one of the rules a different signature, or a higher
+    `precedence` so that both stay registered and it wins where both match.
 
 ## Errors from JAX and plum
 

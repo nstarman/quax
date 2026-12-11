@@ -65,6 +65,32 @@ backported to v0.4.x are listed at the end.
   - Python scalar residuals stay static through `custom_vjp`
     ([#223](https://github.com/nstarman/quax/pull/223)).
 
+### Since v0.5.0rc1
+
+From working through the known limitations below
+([#315](https://github.com/nstarman/quax/pull/315)):
+
+- `quax.register` warns when a rule replaces an earlier one for the same
+  primitive, signature and precedence, which plum used to do silently. The
+  warning points at the second registration. Re-running the same module-level
+  definition (a notebook cell) is quiet; a lambda, closure or partial
+  registered again counts as a new rule. A rule with a forward-reference
+  annotation is not checked.
+- `jax.checkpoint` *inside* `quaxify` works for every Quax type: a new rule for
+  `remat_p` quaxifies the body and checkpoints it again. It used to materialise
+  each value, which `LoraArray` and the hijax `Unitful` refuse. The body's own
+  operations still need rules: `checkpoint_name` (`name_p`) has none, so a
+  name-based policy on a value that refuses to materialise fails.
+- `jax.grad` *inside* `quaxify` runs on a `HiValue`: summing two cotangents
+  (`add_any`) now uses the hijax type's own `vspace_add`.
+- `quax.experimental.hijax` re-exports `HiPspec`.
+- `quax.examples.hijax`: `UnitfulArray` supports `+`, `-`, `*` and negation, so
+  `jax.tree.map` arithmetic (and Optax's scaling transforms) work on it; and
+  the type supports `jax.shard_map` under `jit` through the new
+  `UnitfulArrayPspec`, with `grad` inside and across the `shard_map` (a
+  replicated operand's cotangent is summed over the devices, like a plain
+  array's).
+
 ### hijax fixes and limits
 
 From an audit of `quax.experimental.hijax` and `quax.examples.hijax` on JAX
@@ -94,18 +120,27 @@ From an audit of `quax.experimental.hijax` and `quax.examples.hijax` on JAX
 
 - `quax.experimental.hijax` needs JAX 0.10.2 or newer; 0.11.1 is the
   recommended minimum. Quax itself still supports JAX 0.7.2 and newer.
-- `jax.jacfwd`, `jax.jacrev` and `jax.hessian` on a hijax *argument* fail; build
-  the hijax value inside the function instead.
-- Forward-only `checkpoint` (no `grad`) drops the type on JAX 0.10.1 to 0.11.1,
-  and `vmap` of a checkpointed function fails on 0.10.2. Both are JAX bugs.
-- `jax.shard_map` and `jax.device_put` are not supported by the example type.
-- `jax.grad` *inside* `quaxify` gives a cotangent of the primal's type; put
-  `grad` outside `quaxify`.
-- A hijax value is an opaque pytree leaf, so Optax, `jax.tree.map` arithmetic and
-  `eqx.filter_*` do not work with it. `eqx.filter_grad` silently returns an empty
-  gradient; use `jax.grad`.
-- Registering the same primitive for the same class twice silently replaces the
-  first rule.
+- `jax.jacfwd`, `jax.jacrev` and `jax.hessian` on a hijax *argument* fail
+  ([jax#39701](https://github.com/jax-ml/jax/issues/39701)); build the hijax
+  value inside the function instead.
+- Forward-only `checkpoint` (no `grad`) on a hijax argument drops the type on
+  JAX 0.10.1 to 0.11.1 (a JAX bug, fixed in 0.12); `quaxify(jax.checkpoint(f))`
+  works on every tested JAX for hijax inputs, but before 0.12 still loses a
+  hijax value that the body makes itself.
+- `jax.vmap` of a checkpointed function fails on every tested JAX (a JAX bug,
+  [jax#43350](https://github.com/jax-ml/jax/issues/43350));
+  use `quaxify(jax.vmap(jax.checkpoint(f)))`.
+- `jax.shard_map` on the example type needs `jit` and inputs already sharded to
+  match the spec. `grad` across it fails when a 0-d hijax value is a residual
+  (a JAX bug); give that value shape `(1,)`. `jax.device_put` refuses every
+  hijax value; put the array on its devices before wrapping it.
+- `jax.grad` *inside* `quaxify` seeds the output with a dimensionless `1.0`, so
+  the result has the output's units divided by the primal's (a plain array
+  when they cancel) rather than the hijax cotangent type; put `grad` outside
+  `quaxify`, or seed `jax.vjp` with a typed cotangent.
+- A hijax value is a single opaque pytree leaf. `jax.tree.map` arithmetic works
+  on the example type, but `eqx.filter_*` does not see the leaf as an array:
+  `eqx.filter_grad` silently returns an empty gradient, so use `jax.grad`.
 
 `quax.experimental` is outside Quax's semantic-versioning promise and may
 change in any release. `HiValue` and `quax.register(..., unwrap=...)` are the

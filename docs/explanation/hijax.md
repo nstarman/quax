@@ -49,8 +49,9 @@ existing code has to run *and* you need one of those four capabilities.
 [`quax.examples.hijax`](../reference/api/hijax.md) is a worked type built on it.
 
 If you are unsure, start with Quax alone. Moving to the combination later is not
-free for your users either: a hijax leaf is opaque to `jax.tree`, Optax and
-`eqx.filter_*`, `vmap` outside `quaxify` needs the type's mapping spec, and
+free for your users either: a hijax leaf is opaque to `jax.tree` and
+`eqx.filter_*` unless the type defines arithmetic on it, `vmap` outside
+`quaxify` needs the type's mapping spec, and
 `jacfwd`/`hessian` do not work on it. [What does not work](../reference/hijax-limits.md) has
 the full list.
 
@@ -130,10 +131,11 @@ That cost scales with how many operations you need, not with how hard the type
 is. The whole of `jnp` is not a realistic target. It is the number to weigh when
 [choosing between the three](#which-should-you-use).
 
-Two limits are worth knowing before you commit. A hijax-typed value is opaque to
-`jax.tree`, Optax and `eqx.filter_*`, and `jax.jacfwd`, `jax.hessian` and
-`jax.jacrev` do not work on a hijax-typed argument at all, though `jax.grad` and
-`jax.jvp` do; [the full list](../reference/hijax-limits.md), with workarounds, is its own
+Two limits are worth knowing before you commit. A hijax-typed value is a single
+opaque leaf to `jax.tree` and `eqx.filter_*` (the example type defines `+`, `-`
+and `*` on it, so `jax.tree.map` arithmetic works, but `eqx.filter_*` does not
+see it as an array), and `jax.jacfwd`, `jax.hessian` and `jax.jacrev` do not
+work on a hijax-typed argument at all, though `jax.grad` and `jax.jvp` do; [the full list](../reference/hijax-limits.md), with workarounds, is its own
 page. And hijax is experimental: it has renamed things in most recent
 releases, which is why [`quax.experimental.hijax`](../reference/api/experimental.md) resolves
 those names for you.

@@ -22,6 +22,7 @@ so that a rename upstream is absorbed here rather than in your code.
 __all__ = (
     "HIJAX_FLOOR",
     "HiPrim",
+    "HiPspec",
     "HiType",
     "HiValue",
     "MappingSpec",
@@ -37,8 +38,12 @@ import equinox as eqx
 import jax
 import jax._src.core as jax_core
 import jax.extend.core as jexc
+from jax._src.ad_util import add_jaxvals_p
+from jaxtyping import ArrayLike
 
 from .._compat import hi_aval, JAX_VERSION
+from .._dispatch import _bind_when_dense, _default_process, register
+from .._quaxify import quaxify
 from .._values import ArrayValue, Value, ValueLike
 
 
@@ -94,6 +99,7 @@ def _resolve(*names: str) -> Any:
 
 
 HiPrim: Any = _resolve("HiPrim", "VJPHiPrimitive")
+HiPspec: Any = _resolve("HiPspec")
 HiType: Any = _resolve("HiType")
 MappingSpec: Any = _resolve("MappingSpec")
 ShapedArray: Any = _resolve("ShapedArray")
@@ -104,6 +110,7 @@ _MISSING = [
     name
     for name, obj in [
         ("HiPrim/VJPHiPrimitive", HiPrim),
+        ("HiPspec", HiPspec),
         ("HiType", HiType),
         ("MappingSpec", MappingSpec),
         ("ShapedArray", ShapedArray),
@@ -248,3 +255,51 @@ def _rewrap(cls: type[HiValue], args: tuple[Any, ...], leaf: Any, /) -> HiValue:
     """
     template = next(a for a in args if isinstance(a, cls))
     return eqx.tree_at(lambda v: v.leaf, template, leaf)
+
+
+# ---------------------------------------------------------------------------
+# Rules every hi value gets
+# ---------------------------------------------------------------------------
+
+
+# Two plain cotangents are summed as JAX would; only a `HiValue` needs a rule.
+_bind_when_dense.add(add_jaxvals_p)
+
+
+@register(add_jaxvals_p)
+def add_any_hivalue_hivalue(x: HiValue, y: HiValue, /) -> Any:
+    """Accumulate two cotangents, with the hi type's own `vspace_add`.
+
+    `jax.grad` *inside* `quaxify` sums the cotangents of a value used more than
+    once with `add_any`, which reaches Quax because the cotangents are
+    `HiValue`s. The hi type already says how to add two of its values, since
+    hijax's own autodiff needs the same thing.
+    """
+    ty = jax.typeof(x.leaf)
+    if (
+        type(x) is not type(y)
+        or type(ty) is not type(jax.typeof(y.leaf))
+        or type(ty).vspace_add is HiType.vspace_add
+    ):
+        # Only a type whose tangents are themselves hi must define it, and only
+        # for two of its own values; otherwise do what Quax does for a
+        # primitive with no rule.
+        return _default_process(add_jaxvals_p, (x, y), {})
+    return _rewrap(type(x), (x, y), ty.vspace_add(x.leaf, y.leaf))
+
+
+@register(add_jaxvals_p)
+def add_any_hivalue_array(x: HiValue, y: ArrayLike, /) -> Any:
+    """Accumulate a `HiValue` cotangent and a plain one.
+
+    A value used both with another `HiValue` and with a plain array gets one
+    cotangent of each kind. There is no hi type to add them in, so this is an
+    ordinary addition, through whatever rule the type has for `lax.add`.
+    """
+    return quaxify(jax.lax.add)(x, y)  # pyright: ignore[reportArgumentType]
+
+
+@register(add_jaxvals_p)
+def add_any_array_hivalue(x: ArrayLike, y: HiValue, /) -> Any:
+    """`add_any_hivalue_array` with the operands the other way round."""
+    return quaxify(jax.lax.add)(x, y)  # pyright: ignore[reportArgumentType]

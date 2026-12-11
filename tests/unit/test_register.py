@@ -1,5 +1,6 @@
 """`quax.register(..., unwrap=...)`: unwrapped rules and their params."""
 
+import warnings
 from typing import Any
 
 import equinox as eqx
@@ -181,3 +182,327 @@ def test_an_operand_name_is_never_a_param():
 def test_unwrap_of_a_builtin_names_the_fix():
     with pytest.raises(TypeError, match="lambda that names them"):
         quax.register(_fresh("test_builtin"), unwrap=_Unwrapping)(max)
+
+
+# ---------------------------------------------------------------------------
+# Redefinition
+# ---------------------------------------------------------------------------
+
+
+def test_replacing_a_rule_warns_at_the_registration():
+    """Plum keeps one rule per signature; the replacement used to be silent."""
+    primitive = _fresh("test_replace")
+
+    @quax.register(primitive)
+    def first_boxed(x: Boxed) -> Any:
+        return "first"
+
+    with pytest.warns(
+        UserWarning, match=r"second_boxed.* replaces .*first_boxed"
+    ) as rec:
+
+        @quax.register(primitive)
+        def second_boxed(x: Boxed) -> Any:
+            return "second"
+
+    assert rec[0].filename == __file__  # points at the user's registration
+    (method,) = quax._dispatch._rules[primitive].methods
+    assert method.implementation is second_boxed
+
+
+def test_registering_the_same_function_again_is_quiet(recwarn):
+    """Re-running a notebook cell, say, should not warn."""
+    primitive = _fresh("test_same_again")
+
+    def again_boxed(x: Boxed) -> Any:
+        return x
+
+    quax.register(primitive)(again_boxed)
+    quax.register(primitive)(again_boxed)
+
+    assert not recwarn.list
+
+
+def test_a_different_precedence_is_not_a_replacement(recwarn):
+    primitive = _fresh("test_precedence")
+
+    @quax.register(primitive)
+    def low_boxed(x: Boxed) -> Any:
+        return x
+
+    @quax.register(primitive, precedence=1)
+    def high_boxed(x: Boxed) -> Any:
+        return x
+
+    assert not recwarn.list
+    assert len(quax._dispatch._rules[primitive].methods) == 2
+
+
+def test_replacing_an_unwrapped_rule_warns():
+    """`unwrap=` generates its methods, so it is reported against the user's rule."""
+    primitive = _fresh("test_replace_unwrap")
+
+    def first(x, y):
+        return x + y
+
+    def second(x, y):
+        return x * y
+
+    quax.register(primitive, unwrap=_Unwrapping)(first)
+    with pytest.warns(UserWarning, match=r"second.* replaces .*first"):
+        quax.register(primitive, unwrap=_Unwrapping)(second)
+
+
+def test_re_running_a_module_level_definition_is_quiet(recwarn):
+    """A re-run notebook cell makes a new function from the same definition."""
+    primitive = _fresh("test_rerun")
+    source = "def rerun_boxed(x: Boxed) -> Any:\n    return x\n"
+    for _ in range(2):
+        namespace = {"__name__": "notebook_cell", "Boxed": Boxed, "Any": Any}
+        exec(source, namespace)  # noqa: S102
+        quax.register(primitive)(namespace["rerun_boxed"])
+
+    assert not recwarn.list
+
+
+def test_replacing_one_lambda_with_another_warns():
+    """Every lambda is called `<lambda>`, so a name match proves nothing."""
+    primitive = _fresh("test_lambdas")
+    quax.register(primitive, unwrap=_Unwrapping)(lambda x, y: x + y)
+    with pytest.warns(UserWarning, match="replaces"):
+        quax.register(primitive, unwrap=_Unwrapping)(lambda x, y: x * y)
+
+
+def test_closures_over_different_values_warn():
+    primitive = _fresh("test_closures")
+
+    def make(k):
+        def scaled_boxed(x: Boxed) -> Any:
+            return k
+
+        return scaled_boxed
+
+    quax.register(primitive)(make(1))
+    with pytest.warns(UserWarning, match="replaces"):
+        quax.register(primitive)(make(2))
+
+
+def test_an_unwrap_replacement_warns_once():
+    primitive = _fresh("test_warn_once")
+    quax.register(primitive, unwrap=_Unwrapping)(lambda x, y: x + y)
+    with pytest.warns(UserWarning, match="replaces") as rec:
+        quax.register(primitive, unwrap=_Unwrapping)(lambda x, y: x * y)
+    assert len([w for w in rec if "replaces" in str(w.message)]) == 1
+
+
+def test_re_registering_a_self_referencing_closure_warns():
+    primitive = _fresh("test_self_ref")
+
+    def make():
+        def self_ref_boxed(x: Boxed) -> Any:
+            return self_ref_boxed
+
+        return self_ref_boxed
+
+    quax.register(primitive)(make())
+    with pytest.warns(UserWarning, match="replaces"):
+        quax.register(primitive)(make())
+
+
+def test_defaults_that_differ_warn():
+    primitive = _fresh("test_defaults")
+
+    def make(k):
+        def default_boxed(x: Boxed, k=k) -> Any:
+            return k
+
+        return default_boxed
+
+    quax.register(primitive)(make(1))
+    with pytest.warns(UserWarning, match="replaces"):
+        quax.register(primitive)(make(2))
+
+
+def test_a_replacement_raised_as_an_error_leaves_the_record_consistent():
+    primitive = _fresh("test_as_error")
+
+    def first_err(x: Boxed) -> Any:
+        return 1
+
+    def second_err(x: Boxed) -> Any:
+        return 2
+
+    quax.register(primitive)(first_err)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        with pytest.raises(UserWarning):
+            quax.register(primitive)(second_err)
+    # plum now holds `second_err`, and so does Quax's record.
+    with pytest.warns(UserWarning, match=r"first_err.* replaces .*second_err"):
+        quax.register(primitive)(first_err)
+
+
+def test_bound_methods_of_different_instances_warn():
+    primitive = _fresh("test_bound")
+
+    class Rules:
+        def rule(self, x: Boxed) -> Any:
+            return self
+
+    quax.register(primitive)(Rules().rule)
+    with pytest.warns(UserWarning, match="replaces"):
+        quax.register(primitive)(Rules().rule)
+
+
+def test_closures_over_helpers_over_different_values_warn():
+    primitive = _fresh("test_nested_closures")
+
+    def make(k):
+        def helper(x):
+            return x * k
+
+        def nested_boxed(x: Boxed) -> Any:
+            return helper(x)
+
+        return nested_boxed
+
+    quax.register(primitive)(make(1))
+    with pytest.warns(UserWarning, match="replaces"):
+        quax.register(primitive)(make(2))
+
+
+def test_replacing_the_short_signature_of_a_defaulted_rule_warns():
+    primitive = _fresh("test_defaulted_sig")
+
+    def two_boxed(x: Boxed, y: Boxed | None = None) -> Any:
+        return 2
+
+    def one_boxed(x: Boxed) -> Any:
+        return 1
+
+    quax.register(primitive)(two_boxed)
+    with pytest.warns(UserWarning, match=r"one_boxed.* replaces .*two_boxed"):
+        quax.register(primitive)(one_boxed)
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        (lambda x, y: x * 2, lambda x, y: x * 2.0),
+        (lambda q, *, axes, **kw: (q, axes), lambda q, *, axis, **kw: (q, axis)),
+    ],
+)
+def test_lambdas_differing_in_a_constant_type_or_a_name_warn(first, second):
+    primitive = _fresh("test_const_type")
+    quax.register(primitive, unwrap=_Unwrapping)(first)
+    with pytest.warns(UserWarning, match="replaces"):
+        quax.register(primitive, unwrap=_Unwrapping)(second)
+
+
+def test_a_rule_with_a_forward_reference_registers_quietly(recwarn):
+    """Its signature cannot be known yet, so it is not checked, nor refused."""
+    primitive = _fresh("test_forward_ref")
+
+    def fwd_boxed(x: "NotYetDefined") -> Any:  # noqa: F821
+        return 1
+
+    quax.register(primitive)(fwd_boxed)
+    quax.register(primitive)(fwd_boxed)
+
+    assert not recwarn.list
+
+
+def test_closures_over_arrays_of_different_shapes_warn():
+    primitive = _fresh("test_shapes")
+
+    def make(c):
+        def shaped_boxed(x: Boxed) -> Any:
+            return c
+
+        return shaped_boxed
+
+    quax.register(primitive)(make(jnp.array(2.0)))
+    with pytest.warns(UserWarning, match="replaces"):
+        quax.register(primitive)(make(jnp.array([2.0])))
+
+
+def test_replacing_the_short_form_of_a_rule_with_varargs_warns():
+    """Plum's shortened signatures for defaults drop the varargs."""
+    primitive = _fresh("test_varargs_default")
+
+    def with_rest(x: Boxed, y: int = 1, *rest: int) -> Any:
+        return 1
+
+    def without(x: Boxed) -> Any:
+        return 2
+
+    quax.register(primitive)(with_rest)
+    with pytest.warns(UserWarning, match=r"without.* replaces .*with_rest"):
+        quax.register(primitive)(without)
+
+
+def test_two_definitions_under_one_name_warn():
+    """`def _` twice in one module: same name, different definitions."""
+    primitive = _fresh("test_same_name")
+    namespace = {"__name__": "rules_module", "Boxed": Boxed, "Any": Any}
+    rules = []
+    for source in (
+        "def _(x: Boxed) -> Any:\n    return 1\n",
+        "\n\n\ndef _(x: Boxed) -> Any:\n    return 2\n",  # further down
+    ):
+        exec(compile(source, "rules_module.py", "exec"), namespace)  # noqa: S102
+        rules.append(namespace["_"])
+
+    quax.register(primitive)(rules[0])
+    with pytest.warns(UserWarning, match="replaces"):
+        quax.register(primitive)(rules[1])
+
+
+@pytest.mark.filterwarnings("ignore:Could not resolve the type hint")
+def test_a_rule_with_an_unhashable_annotation_registers():
+    from typing import Annotated
+
+    primitive = _fresh("test_unhashable")
+
+    def annotated_boxed(x: Annotated[Boxed, {"a": 1}]) -> Any:
+        return 1
+
+    quax.register(primitive)(annotated_boxed)
+
+    assert len(quax._dispatch._rules[primitive].methods) == 1
+
+
+def test_re_running_a_decorated_module_level_rule_is_quiet(recwarn):
+    primitive = _fresh("test_decorated_rerun")
+    source = (
+        "import functools\n"
+        "def deco(f):\n"
+        "    @functools.wraps(f)\n"
+        "    def wrapper(*a, **k):\n"
+        "        return f(*a, **k)\n"
+        "    return wrapper\n"
+        "@deco\n"
+        "def decorated_rule(x: Boxed) -> Any:\n"
+        "    return 1\n"
+    )
+    for _ in range(2):
+        namespace = {"__name__": "notebook_cell", "Boxed": Boxed, "Any": Any}
+        exec(compile(source, "<cell>", "exec"), namespace)  # noqa: S102
+        quax.register(primitive)(namespace["decorated_rule"])
+
+    assert not recwarn.list
+
+
+def test_two_cells_defining_one_name_warn():
+    """Jupyter names a cell's file by its contents, so two cells differ there."""
+    primitive = _fresh("test_two_cells")
+    rules = []
+    for i, body in enumerate(("1", "2")):
+        namespace = {"__name__": "__main__", "Boxed": Boxed, "Any": Any}
+        source = f"def _(x: Boxed) -> Any:\n    return {body}\n"
+        exec(compile(source, f"<ipython-input-{i}>", "exec"), namespace)  # noqa: S102
+        rules.append(namespace["_"])
+
+    quax.register(primitive)(rules[0])
+    with pytest.warns(UserWarning, match="replaces"):
+        quax.register(primitive)(rules[1])

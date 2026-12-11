@@ -4,6 +4,9 @@ __all__ = ("register",)
 
 import inspect
 import itertools
+import sys
+import types
+import warnings
 from collections.abc import Callable, Sequence
 from typing import Any, cast, TypeAlias
 
@@ -17,10 +20,23 @@ from ._values import _dense, _is_value, CT, Value, ValueLike
 
 _rules: dict[jexc.Primitive, plum.Function] = {}
 
+# The rule registered for each (primitive, signature), so that registering a
+# second rule with the same signature -- which plum resolves by silently
+# replacing the first -- can be reported when it happens. Keyed by the user's
+# function, not the method plum holds, because `unwrap=` registers a generated
+# wrapper.
+_registered: dict[jexc.Primitive, dict[plum.Signature, Any]] = {}
+
 # Cache resolved dispatch methods keyed by (primitive, arg-types).
 # Sentinel for "no matching rule; fall through to _default_process".
 _DISPATCH_MISS = object()
 _dispatch_cache: dict[tuple, Any] = {}
+# Primitives with rules whose all-dense case is a plain bind, so `quaxify`'s
+# fast path may still bind them directly when every operand is a plain array.
+_bind_when_dense: set[jexc.Primitive] = set()
+# Caches elsewhere (the quaxified bodies of `jit`, `scan`, ...) that hold
+# results of dispatch, and so must be emptied when a rule is registered.
+_caches_of_dispatch: list[dict] = []
 
 
 def register(
@@ -86,16 +102,21 @@ def register(
     if unwrap is None:
 
         def _register(rule: CT, /) -> CT:
-            _register_raw(primitive, rule, precedence)
+            _register_raw(primitive, rule, precedence, None, rule)
             return rule
 
     else:
 
         def _register(rule: CT, /) -> CT:
             method, combos = _unwrapped(primitive, rule, unwrap)
+            replaced: list[tuple[Any, plum.Signature]] = []
             for types in combos:
                 signature = plum.Signature(*types, precedence=precedence)
-                _register_raw(primitive, method, precedence, signature)
+                replaced += _register_raw(
+                    primitive, method, precedence, signature, rule, False
+                )
+            if replaced:  # one warning for the one registration
+                _warn_replaced(primitive, rule, replaced)
             return rule
 
     return _register
@@ -106,9 +127,19 @@ def _register_raw(
     rule: Any,
     precedence: int,
     signature: "plum.Signature | None" = None,
+    origin: Any = None,
+    warn: bool = True,
     /,
-) -> None:
-    """Add one plum method for `primitive`, with this signature if given."""
+) -> list[tuple[Any, "plum.Signature"]]:
+    """Add one plum method for `primitive`, with this signature if given.
+
+    `origin` is the function the user registered (`rule` itself, unless
+    `unwrap=` generated it), and is what a redefinition is reported against.
+    Returns the `(earlier rule, signature)` this replaced, if any, having
+    warned about it unless `warn` is false.
+    """
+    origin = rule if origin is None else origin
+    keys, replaced = _replaced_rule(primitive, rule, precedence, signature, origin)
     try:
         existing_rule = _rules[primitive]
     except KeyError:
@@ -130,6 +161,153 @@ def _register_raw(
     # so clearing the whole cache is cheaper than scanning for matching
     # keys and keeps the hot-path lookup at a single dict.get.
     _dispatch_cache.clear()
+    for cache in _caches_of_dispatch:
+        cache.clear()
+    # Recorded, and reported, only once plum has the rule: a warning raised as
+    # an error must not leave this record out of step with plum.
+    for key in keys:
+        _registered.setdefault(primitive, {})[key] = origin
+    if replaced and warn:
+        _warn_replaced(primitive, origin, replaced)
+    return replaced
+
+
+def _replaced_rule(
+    primitive: jexc.Primitive,
+    rule: Any,
+    precedence: int,
+    signature: "plum.Signature | None",
+    origin: Any,
+    /,
+) -> tuple[list["plum.Signature"], list[tuple[Any, "plum.Signature"]]]:
+    """`rule`'s signatures, and the `(earlier rule, signature)`s it would replace.
+
+    Plum keeps one method per signature (precedence included), so a second rule
+    with the same signature replaces the first without a word. Registering the
+    same definition again (a re-run notebook cell, say) is not a replacement.
+    The list of signatures is empty when they cannot be worked out yet.
+    """
+    if signature is None:
+        signatures = _signatures(rule, precedence)
+        if signatures is None:
+            # An annotation plum cannot resolve yet (a forward reference): plum
+            # resolves it lazily, at the first dispatch, and only then could a
+            # replacement be seen. Such a rule is not checked.
+            return [], []
+    else:
+        signatures = [signature]
+    try:
+        for sig in signatures:
+            hash(sig)
+    except TypeError:
+        # An annotation that cannot be hashed (`Annotated[T, {...}]`): plum
+        # never hashes signatures, so it registers fine, but it cannot be
+        # looked up here. Such a rule is not checked.
+        return [], []
+    return signatures, _replacing(primitive, signatures, origin)
+
+
+def _signatures(rule: Any, precedence: int, /) -> "list[plum.Signature] | None":
+    """The signatures plum registers `rule` under, or `None` if not resolvable yet.
+
+    A positional parameter with a default gives one signature with it and one
+    without, as plum does.
+    """
+    try:
+        signature = plum.Signature.from_callable(rule, precedence=precedence)
+    except Exception:  # noqa: BLE001
+        return None
+    try:
+        params = inspect.signature(rule).parameters.values()
+    except (TypeError, ValueError):
+        return [signature]
+    positional = (
+        inspect.Parameter.POSITIONAL_ONLY,
+        inspect.Parameter.POSITIONAL_OR_KEYWORD,
+    )
+    defaulted = sum(
+        1 for p in params if p.kind in positional and p.default is not p.empty
+    )
+    types = tuple(signature.types)
+    return [signature] + [
+        # Without varargs, as plum's own expansion makes them.
+        plum.Signature(*types[: len(types) - k], precedence=precedence)
+        for k in range(1, min(defaulted, len(types)) + 1)
+    ]
+
+
+def _replacing(
+    primitive: jexc.Primitive, signatures: list["plum.Signature"], origin: Any, /
+) -> list[tuple[Any, "plum.Signature"]]:
+    seen = _registered.get(primitive, {})
+    return [
+        (seen[sig], sig)
+        for sig in signatures
+        if sig in seen and not _same_definition(seen[sig], origin)
+    ]
+
+
+def _warn_replaced(
+    primitive: jexc.Primitive,
+    origin: Any,
+    replaced: list[tuple[Any, "plum.Signature"]],
+    /,
+) -> None:
+    """Warn, at the user's registration, that `origin` replaced earlier rules."""
+    earlier = list(dict.fromkeys(_describe(prev) for prev, _ in replaced))
+    signatures = ", ".join(str(sig) for _, sig in replaced)
+    plural = "s" if len(replaced) > 1 else ""
+    msg = (
+        f"{_describe(origin)} replaces {' and '.join(earlier)} as the rule for "
+        f"`{primitive}` with signature{plural} {signatures}, so the earlier rule "
+        "will no longer be used there. A rule is replaced only by one with the "
+        "same signature and `precedence`."
+    )
+    # Point at the first frame outside Quax. Counted rather than fixed because
+    # runtime type checkers (the test suite's jaxtyping import hook, for one)
+    # wrap these functions in frames of their own.
+    frame, level = sys._getframe(), 1
+    while frame is not None and frame.f_globals.get("__name__", "").startswith(
+        (__name__, "beartype", "jaxtyping")
+    ):
+        frame, level = frame.f_back, level + 1
+    warnings.warn(msg, UserWarning, stacklevel=level)
+
+
+def _same_definition(a: Any, b: Any, /) -> bool:
+    """Whether `b` is `a` again, or the same module-level function re-run.
+
+    Re-running a notebook cell, or reloading a module, makes a new function
+    object under the same module and name; that is not a replacement worth
+    reporting. Anything else -- a lambda, a closure from a factory, a partial,
+    a bound method -- counts as a new rule, since telling two of those apart
+    reliably is not possible.
+    """
+    if a is b:
+        return True
+    # Through decorators (`functools.wraps`, a runtime type checker), which
+    # return a new closure on every run.
+    a, b = inspect.unwrap(a), inspect.unwrap(b)
+    return (
+        isinstance(a, types.FunctionType)
+        and isinstance(b, types.FunctionType)
+        and a.__closure__ is None
+        and b.__closure__ is None
+        and "<" not in a.__qualname__  # not a lambda, nor local to a function
+        and (a.__module__, a.__qualname__) == (b.__module__, b.__qualname__)
+        # Not two definitions under one name (`def _` twice in a file, or in two
+        # notebook cells, which Jupyter names by their contents).
+        and a.__code__.co_firstlineno == b.__code__.co_firstlineno
+        and a.__code__.co_filename == b.__code__.co_filename
+    )
+
+
+def _describe(fn: Any, /) -> str:
+    name = getattr(fn, "__qualname__", None)
+    if name is None:
+        return f"`{fn!r}`"
+    module = getattr(fn, "__module__", None)
+    return f"`{module}.{name}`" if module else f"`{name}`"
 
 
 DefaultCallable: TypeAlias = Callable[

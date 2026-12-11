@@ -15,6 +15,7 @@ included.
 
 __all__ = (
     "UnitfulArray",
+    "UnitfulArrayPspec",
     "UnitfulArraySpec",
     "UnitfulArrayTy",
     "Units",
@@ -29,17 +30,19 @@ __all__ = (
 
 import builtins
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, TypeAlias
 
 import jax
 import jax._src.core as jax_core
 import jax.numpy as jnp
+import numpy as np
 from jax._src.interpreters import ad
 from jaxtyping import ArrayLike
 
 from quax.experimental.hijax import (
     HiPrim,
+    HiPspec,
     HiType,
     instantiate_zeros,
     MappingSpec,
@@ -154,6 +157,37 @@ class UnitfulArray(metaclass=_UnitfulArrayMeta):
     def __repr__(self) -> str:
         return f"UnitfulArray({self.array}, {str_units(self.units)})"
 
+    # Make `np_array * q` call `q.__rmul__` rather than NumPy looping over
+    # `np_array` and multiplying each element by `q`.
+    __array_ufunc__ = None
+
+    # Arithmetic, so that `jax.tree.map(lambda z: 0.1 * z, tree)` works on a
+    # tree holding one of these. Each applies a primitive below; under a trace
+    # the same operators are forwarded through the type (`UnitfulArrayTy._mul`
+    # and so on), since a tracer is not an instance of this class.
+    # An operand that is not a JAX type gets `NotImplemented`, so that Python
+    # tries its own reflected method.
+    def __add__(self, other: Any) -> Any:
+        return add(self, other) if _is_jax(other) else NotImplemented
+
+    def __radd__(self, other: Any) -> Any:
+        return add(other, self) if _is_jax(other) else NotImplemented
+
+    def __sub__(self, other: Any) -> Any:
+        return add(self, _negate(other)) if _is_jax(other) else NotImplemented
+
+    def __rsub__(self, other: Any) -> Any:
+        return add(other, _negate(self)) if _is_jax(other) else NotImplemented
+
+    def __mul__(self, other: Any) -> Any:
+        return mul(self, other) if _is_jax(other) else NotImplemented
+
+    def __rmul__(self, other: Any) -> Any:
+        return mul(other, self) if _is_jax(other) else NotImplemented
+
+    def __neg__(self) -> "UnitfulArray":
+        return _negate(self)
+
 
 @dataclass(frozen=True)
 class UnitfulArraySpec(MappingSpec):
@@ -168,6 +202,32 @@ class UnitfulArraySpec(MappingSpec):
 
 
 @dataclass(frozen=True)
+class UnitfulArrayPspec(HiPspec):
+    """How a [`UnitfulArray`][quax.examples.hijax.UnitfulArray] is partitioned.
+
+    The `shard_map` `in_specs`/`out_specs` entry for one: the `PartitionSpec`
+    of the wrapped array, since units are the same on every shard.
+    """
+
+    spec: Any
+    """The `jax.sharding.PartitionSpec` of the wrapped array."""
+
+    def to_lo(self) -> tuple[Any, ...]:
+        return (self.spec,)
+
+    def from_lo(self, lo_specs: Sequence[Any]) -> "UnitfulArrayPspec":
+        (spec,) = lo_specs
+        return UnitfulArrayPspec(spec)
+
+    # As for the wrapped array: a cotangent swaps reduced and unreduced axes.
+    def to_tangent_spec(self) -> "UnitfulArrayPspec":
+        return UnitfulArrayPspec(self.spec.to_tangent_spec())
+
+    def to_ct_spec(self) -> "UnitfulArrayPspec":
+        return UnitfulArrayPspec(self.spec.to_ct_spec())
+
+
+@dataclass(frozen=True)
 class UnitfulArrayTy(HiType):
     """The hijax type of a [`UnitfulArray`][quax.examples.hijax.UnitfulArray].
 
@@ -178,27 +238,59 @@ class UnitfulArrayTy(HiType):
     shape: tuple[int, ...]
     dtype: Any
     units: Units
+    lo: Any = field(default=None, compare=False, repr=False)
+    """The `ShapedArray` of the wrapped array, when it carries more than its
+    shape and dtype: a sharding, or inside `shard_map` the mesh axes it varies
+    over. `None` means a plain `ShapedArray(shape, dtype)`, made when the type
+    is."""
+
+    # Part of the type's identity, as a plain array's sharding and varying
+    # axes are of its own: JAX caches traces by type, and a trace made for a
+    # replicated value must not be reused for one that varies. `lo=None` and
+    # the plain `ShapedArray` it stands for are the same type.
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, UnitfulArrayTy) and (
+            self.shape,
+            self.dtype,
+            self.units,
+            self._lo,
+        ) == (other.shape, other.dtype, other.units, other._lo)
+
+    def __hash__(self) -> int:
+        return hash((self.shape, self.dtype, self.units, self._lo))
 
     # -- attributes JAX reads off an aval
     # `lax.scan` reads `.mat` (0.10.2, 0.11.0) or `.vma` (0.9.x) off a carry's
     # type when it checks the carry under `jit` or `grad`; 0.11.1 stopped
-    # needing them. A plain `ShapedArray` of the same shape and dtype is the
-    # right answer for all of them: units do not interact with either.
+    # needing them. The wrapped array's type is the right answer for both:
+    # units do not interact with either.
     @property
     def ndim(self) -> int:
         return len(self.shape)
 
     @property
     def mat(self) -> Any:
-        return ShapedArray(self.shape, self.dtype).mat
+        return self._lo.mat
 
     @property
     def vma(self) -> Any:
-        return ShapedArray(self.shape, self.dtype).vma
+        return self._lo.vma
 
     # -- lowering: the arrays this type is made of, and how values convert
     def lo_ty(self) -> list[Any]:  # list[ShapedArray]
-        return [ShapedArray(self.shape, self.dtype)]
+        return [self._lo]
+
+    def __post_init__(self) -> None:
+        # `jnp.float32 == np.dtype("float32")`, but their hashes differ.
+        object.__setattr__(self, "dtype", np.dtype(self.dtype))
+        # Built once: a `ShapedArray` takes the mesh current when it is made,
+        # and the type's hash must not change with the mesh later.
+        if self.lo is None:
+            object.__setattr__(self, "lo", ShapedArray(self.shape, self.dtype))
+
+    @property
+    def _lo(self) -> Any:
+        return self.lo
 
     def lower_val(self, value: UnitfulArray) -> list[ArrayLike]:
         return [value.array]
@@ -215,37 +307,131 @@ class UnitfulArrayTy(HiType):
         return self
 
     def to_ct_aval(self) -> "UnitfulArrayTy":
-        return UnitfulArrayTy(self.shape, self.dtype, inv_units(self.units))
+        # The array type's own cotangent type: JAX swaps a reduced and an
+        # unreduced axis there. The dtype stays this type's (see `_lower`).
+        lo = self._lo.to_ct_aval().update(dtype=self.dtype)
+        return UnitfulArrayTy(self.shape, self.dtype, inv_units(self.units), lo)
 
     # Required because the tangent type is itself a hi type: autodiff needs to
     # instantiate and accumulate values of it.
     def vspace_zero(self) -> UnitfulArray:
-        return UnitfulArray(jnp.zeros(self.shape, self.dtype), self.units)
+        # Of this very type: the array's sharding, and inside `shard_map` the
+        # axes it varies over. Through `wrap`, so that under a trace the zero
+        # is a value in the jaxpr rather than a constant holding a tracer.
+        # Outside `jax.set_mesh` an abstract sharding cannot be placed on
+        # devices (an eager `scan` makes a zero here), so it is left out.
+        in_mesh = not jax.sharding.get_abstract_mesh().empty
+        sharding = _explicit_sharding(self) if in_mesh else None
+        zeros = jnp.zeros(self.shape, self.dtype, out_sharding=sharding)
+        return pcast_varying(wrap(zeros, self.units), _lo_varying(self._lo))
 
     def vspace_add(self, x: UnitfulArray, y: UnitfulArray) -> UnitfulArray:
         return add(x, y)
 
     # -- vmap, and through it scan
+    # Through the array type's own rules, which keep its sharding and the
+    # `shard_map` axes it varies over.
     def dec_rank(self, size: int | None, spec: Any) -> "UnitfulArrayTy":
-        return UnitfulArrayTy(self.shape[1:], self.dtype, self.units)
+        return self._with_lo(self._lo.dec_rank(size, 0))
 
     def inc_rank(self, size: int | None, spec: Any) -> "UnitfulArrayTy":
-        return UnitfulArrayTy((size, *self.shape), self.dtype, self.units)  # pyright: ignore[reportArgumentType]
+        return self._with_lo(self._lo.inc_rank(size, 0))
 
     def leading_axis_spec(self) -> UnitfulArraySpec:
         return UnitfulArraySpec()
 
+    # -- sharding: `shard_map`, and `jax.sharding.reshard`.
+    # Units do not interact with sharding, so each of these does to the wrapped
+    # array's type what JAX would do to a plain array's.
+    @property
+    def sharding(self) -> Any:
+        return self._lo.sharding
+
+    def _with_lo(self, lo: Any) -> "UnitfulArrayTy":
+        return UnitfulArrayTy(lo.shape, lo.dtype, self.units, lo)
+
+    def shard(
+        self, mesh: Any, manual_axes: Any, check_vma: bool, spec: "UnitfulArrayPspec"
+    ) -> "UnitfulArrayTy":
+        spec = _check_pspec(spec)
+        return self._with_lo(self._lo.shard(mesh, manual_axes, check_vma, spec.spec))
+
+    def unshard(
+        self, mesh: Any, check_vma: bool, spec: "UnitfulArrayPspec"
+    ) -> "UnitfulArrayTy":
+        spec = _check_pspec(spec)
+        if check_vma:
+            # JAX checks the replication `out_specs` promise for a plain
+            # `PartitionSpec` only, so a hijax output's has to be checked here.
+            # Axes an enclosing `shard_map` made manual may vary freely, as
+            # JAX's own check allows.
+            # Unreduced and reduced axes count as JAX's check counts them.
+            pspec = spec.spec
+            named = {n for e in pspec if e is not None for n in _names(e)}
+            named |= set(getattr(pspec, "unreduced", ())) | set(
+                getattr(pspec, "reduced", ())
+            )
+            named |= set(getattr(mesh, "manual_axes", ()))
+            if extra := set(self._lo.mat.vur) - named:
+                axes = ", ".join(sorted(map(str, extra)))
+                msg = (
+                    f"shard_map out_specs {spec} require replication over "
+                    f"{axes}, but this {self.str_short()} output varies (or is "
+                    "unreduced) over it."
+                )
+                raise ValueError(msg)
+        return self._with_lo(self._lo.unshard(mesh, check_vma, spec.spec))
+
+    def nospec(
+        self, mesh: Any, check_vma: bool, all_names: tuple[Any, ...]
+    ) -> "UnitfulArrayPspec":
+        return UnitfulArrayPspec(self._lo.nospec(mesh, check_vma, all_names))
+
+    def reshard(self, sharding: Any) -> "UnitfulArrayTy":
+        return self._with_lo(self._lo.reshard(sharding))
+
+    # -- arithmetic on a tracer of this type; see `UnitfulArray.__add__`.
+    # JAX forwards a tracer's operators to these, passing the tracer first.
+    def _add(self, x: Any, y: Any) -> Any:
+        return add(x, y)
+
+    def _radd(self, x: Any, y: Any) -> Any:
+        return add(y, x)
+
+    def _sub(self, x: Any, y: Any) -> Any:
+        return add(x, _negate(y))
+
+    def _rsub(self, x: Any, y: Any) -> Any:
+        return add(y, _negate(x))
+
+    def _mul(self, x: Any, y: Any) -> Any:
+        return mul(x, y)
+
+    def _rmul(self, x: Any, y: Any) -> Any:
+        return mul(y, x)
+
+    def _neg(self, x: Any) -> Any:
+        return _negate(x)
+
     # -- printing
     def str_short(self, short_dtypes: bool = False, **kwargs: Any) -> str:
         dims = ",".join(map(str, self.shape))
-        return f"u[{dims}]{{{str_units(self.units)}}}"
+        out = f"u[{dims}]{{{str_units(self.units)}}}"
+        # Part of the type too, so show it when it is not the default: two
+        # types that print the same must not differ in an error message.
+        if _explicit_sharding(self) is not None or _lo_varying(self._lo):
+            out += f"<{self._lo.str_short(short_dtypes)}>"
+        return out
 
     __repr__ = str_short
 
 
-register_hitype(
-    UnitfulArray, lambda q: UnitfulArrayTy(q.array.shape, q.array.dtype, q.units)
-)
+def _typeof_unitful_array(q: UnitfulArray, /) -> UnitfulArrayTy:
+    lo = jax.typeof(q.array).update(weak_type=False)
+    return UnitfulArrayTy(lo.shape, lo.dtype, q.units, lo)
+
+
+register_hitype(UnitfulArray, _typeof_unitful_array)
 
 
 def units_of(aval: Any, /) -> Units:
@@ -260,7 +446,34 @@ def _lower(aval: Any, value: Any, /) -> Any:
     `expand` and the rules need to know which is which. The aval is fixed at
     primitive-construction time, which makes it the reliable place to ask.
     """
-    return value.array if isinstance(aval, UnitfulArrayTy) else value
+    return _strong(value.array) if isinstance(aval, UnitfulArrayTy) else value
+
+
+def _as_declared(array: Any, aval: "UnitfulArrayTy", /) -> UnitfulArray:
+    """`array` as a value of type `aval`, in the dtype that type declares.
+
+    The type is never weak, but `jnp` arithmetic with a Python scalar returns
+    a weakly typed array, of another dtype than declared when an integer meets
+    a float.
+    """
+    if jax.typeof(array).dtype != aval.dtype or getattr(
+        jax.typeof(array), "weak_type", False
+    ):
+        array = jax.lax.convert_element_type(array, aval.dtype)
+    return UnitfulArray(array, aval.units)  # pyright: ignore[reportArgumentType]
+
+
+def _strong(array: Any, /) -> Any:
+    """`array`, no longer weakly typed, as a unitful array's type promises.
+
+    The type is never weak (see `_promote`), so a weak array inside one, from
+    `wrap(jnp.asarray(2.0), m)` say, would otherwise promote to another dtype
+    than the type declares.
+    """
+    aval = jax.typeof(array)
+    if getattr(aval, "weak_type", False):
+        return jax.lax.convert_element_type(array, aval.dtype)
+    return array
 
 
 def _matching_ct(aval: Any, ct: UnitfulArray, /) -> Any:
@@ -280,7 +493,14 @@ def _matching_ct(aval: Any, ct: UnitfulArray, /) -> Any:
             )
             raise NotImplementedError(msg)
         ct = sum(ct)
-    return ct if isinstance(aval, UnitfulArrayTy) else unwrap(ct)
+    if isinstance(aval, UnitfulArrayTy):
+        return ct
+    # A weak scalar took its partner's dtype in the output; its cotangent is
+    # in its own dtype again.
+    plain = unwrap(ct)
+    if jax.typeof(plain).dtype != aval.dtype:
+        plain = jax.lax.convert_element_type(plain, aval.dtype)
+    return plain
 
 
 def _result_type(x_aval: Any, y_aval: Any, units: Units, /) -> UnitfulArrayTy:
@@ -297,8 +517,101 @@ def _result_type(x_aval: Any, y_aval: Any, units: Units, /) -> UnitfulArrayTy:
             "scalar operand broadcasts. Use `broadcast_in_dim` explicitly."
         )
         raise TypeError(msg)
-    dtype = jnp.promote_types(x_aval.dtype, y_aval.dtype)
-    return UnitfulArrayTy(shape, dtype, units)
+    dtype = _promote(x_aval, y_aval)
+    template = x_aval if x_aval.shape == shape else y_aval
+    other = y_aval if template is x_aval else x_aval
+    spec = None
+    if other.shape == shape:  # both full size: an axis is partitioned if either is
+        spec = tuple(
+            a if a is not None else b
+            for a, b in zip(_spec_of(template), _spec_of(other), strict=True)
+        )
+    out = _unitful_ty(template, shape, dtype, units, spec=spec)  # pyright: ignore[reportArgumentType]
+    return UnitfulArrayTy(out.shape, out.dtype, units, _join_varying(out._lo, other))
+
+
+def _join_varying(lo: Any, other: Any, /) -> Any:
+    """`lo`, also varying over the mesh axes that `other` varies over.
+
+    Inside `shard_map` the result of a binary operation varies over every
+    manual axis either operand varies over -- JAX's own rule for `lax` binary
+    operations. Copying one operand's type would make the result look
+    replicated when only the other operand is sharded, and JAX would then skip
+    its replication check.
+    """
+    other_lo = other._lo if isinstance(other, UnitfulArrayTy) else other
+    mat, other_mat = getattr(lo, "mat", None), getattr(other_lo, "mat", None)
+    if mat is None or other_mat is None or other_mat.varying <= mat.varying:
+        return lo
+    mat = mat.update(varying=mat.varying | other_mat.varying)
+    return lo.update(manual_axis_type=mat)
+
+
+def _kind(dtype: Any, /) -> int:
+    """bool < integer < floating < complex: JAX's categories for weak types."""
+    for i, kind in enumerate((jnp.bool_, jnp.integer, jnp.floating)):
+        if jnp.issubdtype(dtype, kind):
+            return i
+    return 3
+
+
+def _promote(x_aval: Any, y_aval: Any, /) -> Any:
+    """The dtype `x op y` computes, weak types included.
+
+    `0.1 * q` traces `0.1` as a weakly typed float32, and `jnp` lets a weak
+    operand adopt its partner's dtype when it is of the same kind or a lower
+    one, so `expand` computes in float16 for a float16 `q`. The declared type
+    has to agree, so this follows the same rule rather than `promote_types`. A
+    unitful operand is never weak.
+    """
+    x_weak = getattr(x_aval, "weak_type", False)
+    y_weak = getattr(y_aval, "weak_type", False)
+    if x_weak == y_weak:
+        return jnp.promote_types(x_aval.dtype, y_aval.dtype)
+    weak, strong = (x_aval, y_aval) if x_weak else (y_aval, x_aval)
+    if _kind(weak.dtype) <= _kind(strong.dtype):
+        return strong.dtype
+    return weak.dtype
+
+
+def _unitful_ty(
+    template: Any,
+    shape: tuple[int, ...],
+    dtype: Any,
+    units: Units,
+    /,
+    spec: tuple[Any, ...] | None = None,
+) -> UnitfulArrayTy:
+    """A primitive's output type, keeping what `template`'s array type carries.
+
+    Inside `shard_map` an array's type records the mesh axes it varies over, and
+    JAX reads that back off the lowered type -- to choose how a residual that
+    crosses the `shard_map` boundary is partitioned, for one. So an output type
+    starts from its operand's array type rather than from a bare shape and
+    dtype. A primitive that changes the rank passes the output's partition
+    `spec`, one entry per output axis, worked out from the operand's.
+    """
+    lo = template._lo if isinstance(template, UnitfulArrayTy) else template
+    kwargs = {}
+    if spec is not None:
+        # Keep any unreduced or reduced axes: only the partitions change.
+        partitions = lo.sharding.spec.update(partitions=tuple(spec))
+        kwargs["sharding"] = lo.sharding.update(spec=partitions)
+    lo = lo.update(shape=tuple(shape), dtype=dtype, weak_type=False, **kwargs)
+    return UnitfulArrayTy(tuple(shape), dtype, units, lo)
+
+
+def _explicit_sharding(aval: Any, /) -> Any:
+    """`aval`'s array sharding if it partitions any axis, else `None`."""
+    lo = aval._lo if isinstance(aval, UnitfulArrayTy) else aval
+    return lo.sharding if any(p is not None for p in lo.sharding.spec) else None
+
+
+def _spec_of(aval: Any, /) -> tuple[Any, ...]:
+    """The partition of each axis of `aval`'s array, `None` if unpartitioned."""
+    lo = aval._lo if isinstance(aval, UnitfulArrayTy) else aval
+    spec = tuple(lo.sharding.spec)
+    return spec + (None,) * (len(lo.shape) - len(spec))
 
 
 # ---------------------------------------------------------------------------
@@ -397,12 +710,12 @@ class Wrap(_Differentiable):
 
     def __init__(self, x_aval: Any, units: Units) -> None:
         self.in_avals = (x_aval,)
-        self.out_aval = UnitfulArrayTy(x_aval.shape, x_aval.dtype, units)
+        self.out_aval = _unitful_ty(x_aval, x_aval.shape, x_aval.dtype, units)
         self.params = {"units": units}
         super().__init__()
 
     def expand(self, x: ArrayLike) -> UnitfulArray:
-        return UnitfulArray(x, self.units)  # pyright: ignore[reportArgumentType]
+        return UnitfulArray(_strong(x), self.units)  # pyright: ignore[reportArgumentType]
 
     def jvp(self, primals: Any, tangents: Any) -> Any:
         (x,), (t,) = primals, tangents
@@ -427,7 +740,7 @@ class Unwrap(_Differentiable):
 
     def __init__(self, q_aval: UnitfulArrayTy) -> None:
         self.in_avals = (q_aval,)
-        self.out_aval = ShapedArray(q_aval.shape, q_aval.dtype)
+        self.out_aval = q_aval._lo.update(weak_type=False)
         self.params = {}
         super().__init__()
 
@@ -469,7 +782,7 @@ class Add(_Differentiable):
     def expand(self, x: Any, y: Any) -> UnitfulArray:
         x_aval, y_aval = self.in_avals
         array = _lower(x_aval, x) + _lower(y_aval, y)
-        return UnitfulArray(array, self.out_aval.units)
+        return _as_declared(array, self.out_aval)
 
     def jvp(self, primals: Any, tangents: Any) -> Any:
         (x, y), (tx, ty) = primals, tangents
@@ -501,7 +814,7 @@ class Mul(_Differentiable):
     def expand(self, x: Any, y: Any) -> UnitfulArray:
         x_aval, y_aval = self.in_avals
         array = _lower(x_aval, x) * _lower(y_aval, y)
-        return UnitfulArray(array, self.out_aval.units)
+        return _as_declared(array, self.out_aval)
 
     def jvp(self, primals: Any, tangents: Any) -> Any:
         (x, y), (tx, ty) = primals, tangents
@@ -546,14 +859,14 @@ class IntPow(_Differentiable):
 
     def __init__(self, q_aval: UnitfulArrayTy, y: int) -> None:
         self.in_avals = (q_aval,)
-        self.out_aval = UnitfulArrayTy(
-            q_aval.shape, q_aval.dtype, pow_units(q_aval.units, y)
+        self.out_aval = _unitful_ty(
+            q_aval, q_aval.shape, q_aval.dtype, pow_units(q_aval.units, y)
         )
         self.params = {"y": y}
         super().__init__()
 
     def expand(self, q: UnitfulArray) -> UnitfulArray:
-        return UnitfulArray(q.array**self.y, self.out_aval.units)
+        return _as_declared(_strong(q.array) ** self.y, self.out_aval)
 
     def jvp(self, primals: Any, tangents: Any) -> Any:
         (q,), (t,) = primals, tangents
@@ -576,9 +889,15 @@ class IntPow(_Differentiable):
         if self.y == 0:
             # `0 * q**-1` is NaN where `q` is zero, but the derivative of a
             # constant is zero everywhere. Build the zero with the right type.
+            # Like `other`, so that it keeps `other`'s sharding and varying axes,
+            # but not from its values: `inf * 0` would be NaN.
             units = mul_units(inv_units(units_of(jax.typeof(q))), units_of(other_aval))
-            return wrap(jnp.zeros(other_aval.shape, other_aval.dtype), units)
-        scale = wrap(jnp.asarray(self.y, other_aval.dtype), ())
+            base = unwrap(other) if isinstance(other_aval, UnitfulArrayTy) else other
+            zeros = pcast_varying(jnp.zeros_like(base), _varying(base))
+            return wrap(zeros, units)
+        # A plain scale: a 0-d hijax value would trip JAX's `shard_map`, which
+        # cannot hold one as a residual (see docs/reference/hijax-limits.md).
+        scale = jnp.asarray(self.y, other_aval.dtype)
         return mul(scale, mul(int_pow(q, self.y - 1), other))
 
     def batch(self, axis_data: Any, args: Any, dims: Any) -> Any:
@@ -592,12 +911,21 @@ class Sum(_Differentiable):
     def __init__(self, q_aval: UnitfulArrayTy, axes: tuple[int, ...]) -> None:
         self.in_avals = (q_aval,)
         shape = tuple(d for i, d in enumerate(q_aval.shape) if i not in axes)
-        self.out_aval = UnitfulArrayTy(shape, q_aval.dtype, q_aval.units)
+        spec = tuple(p for i, p in enumerate(_spec_of(q_aval)) if i not in axes)
+        self.out_aval = _unitful_ty(
+            q_aval, shape, q_aval.dtype, q_aval.units, spec=spec
+        )
         self.params = {"axes": axes}
         super().__init__()
 
     def expand(self, q: UnitfulArray) -> UnitfulArray:
-        return UnitfulArray(jnp.sum(q.array, axis=self.axes), q.units)
+        # `jnp.sum` would widen a small integer type to int32.
+        array = _strong(q.array)
+        if array.dtype == bool:  # `reduce_sum` refuses bool; `jnp` counts them
+            array = jnp.sum(array, axis=self.axes)
+        else:
+            array = jax.lax.reduce_sum(array, self.axes)
+        return _as_declared(array, self.out_aval)
 
     def jvp(self, primals: Any, tangents: Any) -> Any:
         (q,), (t,) = primals, tangents
@@ -610,7 +938,15 @@ class Sum(_Differentiable):
         # Transpose of a sum: broadcast back over the axes that were reduced.
         (q_aval,) = self.in_avals
         kept = tuple(i for i in range(len(q_aval.shape)) if i not in self.axes)
-        return (broadcast_in_dim(instantiate_zeros(g), q_aval.shape, kept),)
+        # Give the cotangent the operand's partitioning, as `lax.reduce_sum`'s
+        # own transpose does: summing gathered it, and broadcasting back must
+        # scatter it again.
+        g = instantiate_zeros(g)
+        return (
+            broadcast_in_dim(
+                g, q_aval.shape, kept, _explicit_sharding(q_aval.to_ct_aval())
+            ),
+        )
 
     def batch(self, axis_data: Any, args: Any, dims: Any) -> Any:
         (q,), spec = _batched(axis_data.size, args, dims)
@@ -628,20 +964,32 @@ class BroadcastInDim(_Differentiable):
         q_aval: UnitfulArrayTy,
         shape: tuple[int, ...],
         broadcast_dimensions: tuple[int, ...],
+        sharding: Any = None,
     ) -> None:
         self.in_avals = (q_aval,)
-        self.out_aval = UnitfulArrayTy(shape, q_aval.dtype, q_aval.units)
-        self.params = {"shape": shape, "broadcast_dimensions": broadcast_dimensions}
+        in_spec = dict(zip(broadcast_dimensions, _spec_of(q_aval), strict=True))
+        spec = tuple(in_spec.get(i) for i in range(len(shape)))
+        out_aval = _unitful_ty(q_aval, shape, q_aval.dtype, q_aval.units, spec=spec)
+        if sharding is not None:  # the result has exactly this sharding
+            out_aval = out_aval._with_lo(out_aval._lo.update(sharding=sharding))
+        self.out_aval = out_aval
+        self.params = {
+            "shape": shape,
+            "broadcast_dimensions": broadcast_dimensions,
+            "sharding": sharding,
+        }
         super().__init__()
 
     def expand(self, q: UnitfulArray) -> UnitfulArray:
-        array = jax.lax.broadcast_in_dim(q.array, self.shape, self.broadcast_dimensions)
+        array = jax.lax.broadcast_in_dim(
+            q.array, self.shape, self.broadcast_dimensions, out_sharding=self.sharding
+        )
         return UnitfulArray(array, q.units)
 
     def jvp(self, primals: Any, tangents: Any) -> Any:
         (q,), (t,) = primals, tangents
         tangent = broadcast_in_dim(
-            instantiate_zeros(t), self.shape, self.broadcast_dimensions
+            instantiate_zeros(t), self.shape, self.broadcast_dimensions, self.sharding
         )
         return self(q), tangent
 
@@ -671,7 +1019,11 @@ class BroadcastInDim(_Differentiable):
             return self(q), None
         shape = (axis_data.size, *self.shape)
         bdims = (0, *(d + 1 for d in self.broadcast_dimensions))
-        return broadcast_in_dim(q, shape, bdims), spec
+        sharding = self.sharding
+        if sharding is not None:  # the new batch axis is not partitioned
+            pspec = sharding.spec.update(partitions=(None, *sharding.spec))
+            sharding = sharding.update(spec=pspec)
+        return broadcast_in_dim(q, shape, bdims, sharding), spec
 
 
 # ---------------------------------------------------------------------------
@@ -706,12 +1058,93 @@ def unwrap(q: UnitfulArray, /) -> ArrayLike:
 
 def add(x: Any, y: Any, /) -> UnitfulArray:
     """Add two unitful arrays of the same units and shape."""
+    x, y = _match_varying(x, y)
     return Add(jax.typeof(x), jax.typeof(y))(x, y)
 
 
 def mul(x: Any, y: Any, /) -> UnitfulArray:
     """Multiply two unitful arrays, or one and a plain array."""
+    x, y = _match_varying(x, y)
     return Mul(jax.typeof(x), jax.typeof(y))(x, y)
+
+
+def _negate(x: Any, /) -> Any:
+    """`-x`, through `mul` only if `x` is unitful.
+
+    Negating a plain operand directly keeps a Python scalar weakly typed, so
+    `q - 0.5` stays in `q`'s dtype; `mul(-1, 0.5)` would make it a strong
+    float32 first.
+    """
+    aval = jax.typeof(x)
+    if not isinstance(aval, UnitfulArrayTy):
+        return -x
+    if jnp.issubdtype(aval.dtype, jnp.unsignedinteger):
+        # -1 does not fit; its wrapped-around value negates the same way.
+        return mul(np.array(-1).astype(aval.dtype), x)
+    return mul(-1, x)
+
+
+def _lo_varying(aval: Any, /) -> frozenset:
+    mat = getattr(aval, "mat", None)
+    return frozenset() if mat is None else mat.varying
+
+
+def _varying(x: Any, /) -> frozenset:
+    """The `shard_map` mesh axes `x` varies over; empty outside one."""
+    mat = getattr(jax.typeof(x), "mat", None)
+    return frozenset() if mat is None else mat.varying
+
+
+def _match_varying(x: Any, y: Any, /) -> tuple[Any, Any]:
+    """Mark each operand as varying over the mesh axes the other varies over.
+
+    Inside `shard_map`, JAX's own binary operations do this to a replicated
+    operand (`pcast(..., to="varying")`), and it is what makes autodiff right:
+    the transpose of that cast sums the operand's cotangent over the axes, so
+    the gradient of a replicated operand collects every shard's contribution
+    instead of only its own.
+    """
+    vx, vy = _varying(x), _varying(y)
+    if vx == vy:
+        return x, y
+    return pcast_varying(x, vy - vx), pcast_varying(y, vx - vy)
+
+
+def _is_jax(x: Any, /) -> bool:
+    """Whether `x` is something JAX can type: an array, a scalar, a tracer."""
+    try:
+        jax.typeof(x)
+    except TypeError:
+        return False
+    return True
+
+
+def _check_pspec(spec: Any, /) -> "UnitfulArrayPspec":
+    if not isinstance(spec, UnitfulArrayPspec):
+        msg = (
+            f"a unitful array's shard_map spec must be a UnitfulArrayPspec, got "
+            f"{spec!r}; wrap it: UnitfulArrayPspec({spec!r})."
+        )
+        raise TypeError(msg)
+    return spec
+
+
+def _names(entry: Any, /) -> tuple:
+    """The mesh axis names in one entry of a `PartitionSpec`."""
+    return tuple(entry) if isinstance(entry, tuple) else (entry,)
+
+
+def pcast_varying(x: Any, axes: frozenset, /) -> Any:
+    """Make `x` vary over `axes` too, inside `shard_map` (JAX's `pvary`)."""
+    axes = frozenset(axes) - _varying(x)  # `pcast` refuses an axis already varying
+    if not axes:
+        return x
+    names = tuple(sorted(axes, key=str))
+    aval = jax.typeof(x)
+    if isinstance(aval, UnitfulArrayTy):
+        array = jax.lax.pcast(unwrap(x), names, to="varying")
+        return wrap(array, aval.units)
+    return jax.lax.pcast(x, names, to="varying")
 
 
 def int_pow(q: UnitfulArray, y: int, /) -> UnitfulArray:
@@ -721,13 +1154,24 @@ def int_pow(q: UnitfulArray, y: int, /) -> UnitfulArray:
 
 def sum(q: UnitfulArray, axes: tuple[int, ...] | None = None, /) -> UnitfulArray:  # noqa: A001
     """Sum a unitful array over `axes`, or over every axis if `axes` is `None`."""
+    ndim = len(jax.typeof(q).shape)
     if axes is None:
-        axes = tuple(builtins.range(len(jax.typeof(q).shape)))
-    return Sum(jax.typeof(q), tuple(axes))(q)
+        axes = tuple(builtins.range(ndim))
+    for a in axes:
+        if not -ndim <= a < ndim:
+            msg = f"axis {a} is out of range for a unitful array of rank {ndim}"
+            raise ValueError(msg)
+    return Sum(jax.typeof(q), tuple(a + ndim if a < 0 else a for a in axes))(q)
 
 
 def broadcast_in_dim(
-    q: UnitfulArray, shape: tuple[int, ...], broadcast_dimensions: tuple[int, ...], /
+    q: UnitfulArray,
+    shape: tuple[int, ...],
+    broadcast_dimensions: tuple[int, ...],
+    sharding: Any = None,
+    /,
 ) -> UnitfulArray:
     """Broadcast a unitful array, as `jax.lax.broadcast_in_dim` does for arrays."""
-    return BroadcastInDim(jax.typeof(q), tuple(shape), tuple(broadcast_dimensions))(q)
+    return BroadcastInDim(
+        jax.typeof(q), tuple(shape), tuple(broadcast_dimensions), sharding
+    )(q)
