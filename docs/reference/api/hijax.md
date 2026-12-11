@@ -2,7 +2,7 @@
 
 An array with physical units whose cotangent carries the *inverse* units. Built
 on [`quax.experimental.hijax`](experimental.md); see
-[Quax and hijax](../hijax.md) for when to reach for it, and
+[Quax and hijax](../../explanation/hijax.md) for when to reach for it, and
 [`quax.examples.unitful`](unitful.md) for the same physics as a plain Quax type.
 
 | | |
@@ -81,7 +81,7 @@ wrapper base class and generates the dispatch rules.
 ## The hijax layer
 
 Values of these types are produced and consumed only by the functions below.
-See [the how-to](../how-to/transform-metadata-under-autodiff.md#avoid-two-traps)
+See [the how-to](../../how-to/transform-metadata-under-autodiff.md#avoid-two-traps)
 for the two rules that govern using them in traced code.
 
 ::: quax.examples.hijax.UnitfulArray

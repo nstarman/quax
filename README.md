@@ -107,20 +107,22 @@ print(y1.array, y1.units)  # [0.95] {m: 1}
 
 The one place this breaks down: if a library allocates its own buffers
 internally, Quax never sees the allocation and you get plain arrays back.
-[Sharp bits](https://nstarman.github.io/quax/sharp-bits/) covers that and the
+[Sharp bits](https://nstarman.github.io/quax/explanation/sharp-bits/) covers that and the
 other boundaries.
 
 ## Documentation
 
 <https://nstarman.github.io/quax>
 
-- [Custom rules](https://nstarman.github.io/quax/examples/custom_rules/) —
-  build your own array-ish type, start to finish
-- [API reference](https://nstarman.github.io/quax/api/quax/)
-- [Sharp bits](https://nstarman.github.io/quax/sharp-bits/) — where Quax stops
+- [Is Quax right for you?](https://nstarman.github.io/quax/start/is-it-right/) —
+  match your situation to the part of Quax that handles it
+- [Tutorials](https://nstarman.github.io/quax/tutorials/) — use an existing Quax type, then
+  build your own, start to finish
+- [How-to guides](https://nstarman.github.io/quax/how-to/) — `jit`, `vmap`, `grad`, ambiguous
+  rules, custom kernels
+- [API reference](https://nstarman.github.io/quax/reference/api/quax/)
+- [Sharp bits](https://nstarman.github.io/quax/explanation/sharp-bits/) — where Quax stops
   being transparent, and why
-- [FAQ](https://nstarman.github.io/quax/faq/) — `jit`, `vmap`, and writing
-  `aval()`
 
 ## See also: other libraries in the JAX ecosystem
 

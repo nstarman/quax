@@ -15,6 +15,11 @@ buffer = jnp.zeros((n, *shape))   # no operand for Quax to dispatch on
 so `buffer` is a plain array. A `Value` written into it comes back out plain,
 and the type is gone from that point on.
 
+The `*_like` functions are the same case. `jnp.zeros_like(my_value)` reads a
+shape and a dtype off its argument and allocates a fresh array, so your value is
+never an operand and there is no rule to find. If you need a zero of your own
+type, construct it directly rather than deriving it.
+
 This is why `diffrax.diffeqsolve` returns plain arrays under `quaxify`: it
 allocates its `SaveAt` output buffer with `jnp.full` before the solve begins.
 The numbers are right, the type is not preserved.
@@ -73,62 +78,13 @@ quax.quaxify(square_thrice)(Unitful(jnp.asarray([2.0]), meters))
 # TypeError: `lax.scan` carry changed structure ...
 ```
 
-Squaring three times should give `{m: 8}`. Quax traces the body until its carry
-structure settles — a wrapper change reaches a fixed point after one more pass —
-but metadata like this never does: `{m: 1}`, `{m: 2}`, `{m: 4}`, on and on.
-Rather than hand back an array wearing one iteration's units, Quax refuses.
-
-`lax.while_loop` and `lax.scan` both check this; `lax.fori_loop` reports as
-whichever it lowered to. `lax.cond` never needed it — its branches are traced
-separately and compared already.
-
-The check does not fire when the body *materialises* its carry away. That is
-the ordinary fallback for a value with no matching rule: the result is honestly
-a plain array rather than a `Value` wearing the wrong metadata, so there is
-nothing to warn about.
+Squaring three times should give `{m: 8}`, but the units change on every
+iteration, so no single carry structure fits the loop. Quax refuses rather than
+hand back an array wearing one iteration's units.
+[Control flow](control-flow.md#the-loop-carry-constraint) explains how Quax
+traces a loop body and why a change of metadata never settles.
 
 Keep loop carries metadata-stable. If the metadata must change, do that outside
 the loop, or hoist it into the value itself where JAX can see it — an exponent
 stored as a traced array rather than a static field is checked like any other
 carry.
-
-## 🔪 Implementing `aval()` correctly
-
-`aval()` must be a **pure method**: called on the same instance it must always return the same `jax.core.AbstractValue`. Quax caches the result at tracer-construction time for performance — if `aval()` could return different values over time, the cached result would become stale.
-
-In practice, any **Python/static metadata** that `aval()` uses to determine shape or dtype (for example cached shapes, symbolic dimensions, or units) should be declared with `eqx.field(static=True)`. Array payload fields do not need `static=True` just because `aval()` reads their shape or dtype:
-
-```python
-import equinox as eqx
-import jax
-import jax.numpy as jnp
-import quax
-
-
-class MyArray(quax.ArrayValue):
-    array: jax.Array
-    # shape and dtype are derived from `array`, which is static in the sense
-    # that JAX arrays are immutable — no eqx.field annotation needed here.
-
-    def aval(self):
-        return jax.core.ShapedArray(self.array.shape, self.array.dtype)
-
-    def materialise(self):
-        return self.array
-```
-
-If you store the shape separately (e.g. to support lazy or symbolic shapes), mark it static:
-
-```python
-class MyArray(quax.ArrayValue):
-    data: jax.Array
-    _shape: tuple[int, ...] = eqx.field(static=True)  # REQUIRED
-
-    def aval(self):
-        return jax.core.ShapedArray(self._shape, self.data.dtype)
-
-    def materialise(self):
-        return self.data
-```
-
-Forgetting `static=True` on a shape field causes JAX to attempt tracing through the integer — which raises an error long before any caching issue arises.

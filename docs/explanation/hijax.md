@@ -34,7 +34,7 @@ That gives three answers.
 
 **Quax alone** is the default. It works on every JAX from 0.7.2, your value stays
 a pytree so `eqx.filter_*`, Optax and `jax.tree` keep working (a hijax leaf
-loses all three; see [what does not work](hijax-limits.md)), and an operation
+loses all three; see [what does not work](../reference/hijax-limits.md)), and an operation
 you have not written a rule for falls back to `materialise` rather than failing.
 Metadata that only rides along — a name, a provenance tag, units you check but
 never differentiate — belongs here.
@@ -45,14 +45,14 @@ also right when an operation needs a lowering of its own, such as a fused kernel
 
 **Both** — a hijax value held as the single leaf of a `quax.ArrayValue` — when
 existing code has to run *and* you need one of those four capabilities.
-[`quax.experimental.hijax`](api/experimental.md) is the plumbing, and
-[`quax.examples.hijax`](api/hijax.md) is a worked type built on it.
+[`quax.experimental.hijax`](../reference/api/experimental.md) is the plumbing, and
+[`quax.examples.hijax`](../reference/api/hijax.md) is a worked type built on it.
 
 If you are unsure, start with Quax alone. Moving to the combination later is not
 free for your users either: a hijax leaf is opaque to `jax.tree` and
 `eqx.filter_*` unless the type defines arithmetic on it, `vmap` outside
 `quaxify` needs the type's mapping spec, and
-`jacfwd`/`hessian` do not work on it. [What does not work](hijax-limits.md) has
+`jacfwd`/`hessian` do not work on it. [What does not work](../reference/hijax-limits.md) has
 the full list.
 
 ## What the combination buys
@@ -135,19 +135,19 @@ Two limits are worth knowing before you commit. A hijax-typed value is a single
 opaque leaf to `jax.tree` and `eqx.filter_*` (the example type defines `+`, `-`
 and `*` on it, so `jax.tree.map` arithmetic works, but `eqx.filter_*` does not
 see it as an array), and `jax.jacfwd`, `jax.hessian` and `jax.jacrev` do not
-work on a hijax-typed argument at all, though `jax.grad` and `jax.jvp` do; [the full list](hijax-limits.md), with workarounds, is its own
+work on a hijax-typed argument at all, though `jax.grad` and `jax.jvp` do; [the full list](../reference/hijax-limits.md), with workarounds, is its own
 page. And hijax is experimental: it has renamed things in most recent
-releases, which is why [`quax.experimental.hijax`](api/experimental.md) resolves
+releases, which is why [`quax.experimental.hijax`](../reference/api/experimental.md) resolves
 those names for you.
 
 ## Next
 
-- [Transform metadata under autodiff](how-to/transform-metadata-under-autodiff.md)
-  builds one, and [Build a hijax value from scratch](how-to/build-a-hijax-value.md)
+- [Transform metadata under autodiff](../how-to/transform-metadata-under-autodiff.md)
+  builds one, and [Build a hijax value from scratch](../how-to/build-a-hijax-value.md)
   is a complete runnable skeleton of the pieces.
-- [What does not work](hijax-limits.md) is the list of limits, JAX versions and
+- [What does not work](../reference/hijax-limits.md) is the list of limits, JAX versions and
   stability promise.
-- [`quax.examples.hijax`](api/hijax.md) is the worked type, with the full list of
+- [`quax.examples.hijax`](../reference/api/hijax.md) is the worked type, with the full list of
   what it supports.
 - [Why Quax is not built on hijax](why-not-built-on-hijax.md) is the design
   reasoning, if you want it.

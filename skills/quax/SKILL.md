@@ -402,8 +402,8 @@ Hard constraints, if you do reach for hijax:
   `quax.experimental.hijax` also re-exports
   the hijax names, so a rename upstream never reaches your code.
 - Working example: `quax.examples.hijax`. User-facing guidance:
-  `docs/hijax.md`. Why quax is not built on hijax, with the three constraints
-  above spelled out: `docs/why-not-built-on-hijax.md`.
+  `docs/explanation/hijax.md`. Why quax is not built on hijax, with the three constraints
+  above spelled out: `docs/explanation/why-not-built-on-hijax.md`.
 
 ## Troubleshooting
 
