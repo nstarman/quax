@@ -208,11 +208,21 @@ def _signatures(rule: Any, precedence: int, /) -> "list[plum.Signature] | None":
     except Exception:  # noqa: BLE001
         return None
     try:
-        from plum._signature import append_default_args
-
-        return list(append_default_args(signature, rule))
-    except Exception:  # noqa: BLE001  (plum moved it; the full one will do)
+        params = inspect.signature(rule).parameters.values()
+    except (TypeError, ValueError):
         return [signature]
+    positional = (
+        inspect.Parameter.POSITIONAL_ONLY,
+        inspect.Parameter.POSITIONAL_OR_KEYWORD,
+    )
+    defaulted = sum(
+        1 for p in params if p.kind in positional and p.default is not p.empty
+    )
+    types = tuple(signature.types)
+    return [signature] + [
+        plum.Signature(*types[: len(types) - k], precedence=precedence)
+        for k in range(1, min(defaulted, len(types)) + 1)
+    ]
 
 
 def _replacing(
