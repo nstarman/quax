@@ -253,18 +253,14 @@ def test_replacing_an_unwrapped_rule_warns():
         quax.register(primitive, unwrap=_Unwrapping)(second)
 
 
-def test_re_running_a_definition_is_quiet(recwarn):
+def test_re_running_a_module_level_definition_is_quiet(recwarn):
     """A re-run notebook cell makes a new function from the same definition."""
     primitive = _fresh("test_rerun")
-
-    def make():
-        def rerun_boxed(x: Boxed) -> Any:
-            return x
-
-        return rerun_boxed
-
-    quax.register(primitive)(make())
-    quax.register(primitive)(make())
+    source = "def rerun_boxed(x: Boxed) -> Any:\n    return x\n"
+    for _ in range(2):
+        namespace = {"__name__": "notebook_cell", "Boxed": Boxed, "Any": Any}
+        exec(source, namespace)  # noqa: S102
+        quax.register(primitive)(namespace["rerun_boxed"])
 
     assert not recwarn.list
 
@@ -275,18 +271,6 @@ def test_replacing_one_lambda_with_another_warns():
     quax.register(primitive, unwrap=_Unwrapping)(lambda x, y: x + y)
     with pytest.warns(UserWarning, match="replaces"):
         quax.register(primitive, unwrap=_Unwrapping)(lambda x, y: x * y)
-
-
-def test_re_running_a_lambda_is_quiet(recwarn):
-    primitive = _fresh("test_rerun_lambda")
-
-    def make():
-        return lambda x, y: x + y
-
-    quax.register(primitive, unwrap=_Unwrapping)(make())
-    quax.register(primitive, unwrap=_Unwrapping)(make())
-
-    assert not recwarn.list
 
 
 def test_closures_over_different_values_warn():
@@ -311,7 +295,7 @@ def test_an_unwrap_replacement_warns_once():
     assert len([w for w in rec if "replaces" in str(w.message)]) == 1
 
 
-def test_re_registering_a_self_referencing_rule_is_quiet(recwarn):
+def test_re_registering_a_self_referencing_closure_warns():
     primitive = _fresh("test_self_ref")
 
     def make():
@@ -321,9 +305,8 @@ def test_re_registering_a_self_referencing_rule_is_quiet(recwarn):
         return self_ref_boxed
 
     quax.register(primitive)(make())
-    quax.register(primitive)(make())
-
-    assert not recwarn.list
+    with pytest.warns(UserWarning, match="replaces"):
+        quax.register(primitive)(make())
 
 
 def test_defaults_that_differ_warn():
@@ -338,20 +321,6 @@ def test_defaults_that_differ_warn():
     quax.register(primitive)(make(1))
     with pytest.warns(UserWarning, match="replaces"):
         quax.register(primitive)(make(2))
-
-
-def test_an_equal_partial_again_is_quiet(recwarn):
-    import functools
-
-    primitive = _fresh("test_partial")
-
-    def scaled(x: Boxed, *, k: int) -> Any:
-        return k
-
-    quax.register(primitive)(functools.partial(scaled, k=1))
-    quax.register(primitive)(functools.partial(scaled, k=1))
-
-    assert not recwarn.list
 
 
 def test_a_replacement_raised_as_an_error_leaves_the_record_consistent():
@@ -383,21 +352,6 @@ def test_bound_methods_of_different_instances_warn():
     quax.register(primitive)(Rules().rule)
     with pytest.warns(UserWarning, match="replaces"):
         quax.register(primitive)(Rules().rule)
-
-
-def test_re_running_a_rule_with_an_array_default_is_quiet(recwarn):
-    primitive = _fresh("test_array_default")
-
-    def make():
-        def weighted_boxed(x: Boxed, w=jnp.ones(3)) -> Any:
-            return w
-
-        return weighted_boxed
-
-    quax.register(primitive)(make())
-    quax.register(primitive)(make())
-
-    assert not recwarn.list
 
 
 def test_closures_over_helpers_over_different_values_warn():
@@ -454,21 +408,6 @@ def test_a_rule_with_a_forward_reference_registers_quietly(recwarn):
 
     quax.register(primitive)(fwd_boxed)
     quax.register(primitive)(fwd_boxed)
-
-    assert not recwarn.list
-
-
-def test_re_running_a_rule_with_a_nan_constant_is_quiet(recwarn):
-    primitive = _fresh("test_nan")
-
-    def make():
-        def nan_boxed(x: Boxed) -> Any:
-            return float("nan") if x is None else 1e400 * 0
-
-        return nan_boxed
-
-    quax.register(primitive)(make())
-    quax.register(primitive)(make())
 
     assert not recwarn.list
 

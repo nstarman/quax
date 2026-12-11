@@ -2,17 +2,16 @@
 
 __all__ = ("register",)
 
-import functools
 import inspect
 import itertools
 import sys
+import types
 import warnings
 from collections.abc import Callable, Sequence
 from typing import Any, cast, TypeAlias
 
 import equinox as eqx
 import jax.extend.core as jexc
-import numpy as np
 import plum
 from jaxtyping import ArrayLike
 
@@ -265,116 +264,25 @@ def _warn_replaced(
     warnings.warn(msg, UserWarning, stacklevel=level)
 
 
-def _same_definition(a: Any, b: Any, seen: set | None = None, /) -> bool:
-    """Whether `a` and `b` are one definition, perhaps executed twice.
+def _same_definition(a: Any, b: Any, /) -> bool:
+    """Whether `b` is `a` again, or the same module-level function re-run.
 
     Re-running a notebook cell, or reloading a module, makes a new function
-    object from the same source; that is not a replacement worth reporting.
-    Functions are compared by their code (not by name: every lambda is called
-    `<lambda>`), defaults and closures, so two closures a factory made over
-    different values are different rules. A function in a closure is compared
-    the same way; `seen` holds the pairs already being compared, as a rule may
-    refer to itself.
+    object under the same module and name; that is not a replacement worth
+    reporting. Anything else -- a lambda, a closure from a factory, a partial,
+    a bound method -- counts as a new rule, since telling two of those apart
+    reliably is not possible.
     """
     if a is b:
         return True
-    seen = set() if seen is None else seen
-    if (id(a), id(b)) in seen:
-        return True
-    seen.add((id(a), id(b)))
-    if isinstance(a, functools.partial) and isinstance(b, functools.partial):
-        return (
-            _same_definition(a.func, b.func, seen)
-            and _equal(a.args, b.args)
-            and _equal(a.keywords, b.keywords)
-        )
-    code_a, code_b = getattr(a, "__code__", None), getattr(b, "__code__", None)
-    if code_a is None or code_b is None:
-        return _equal(a, b)
     return (
-        _same_code(a, b)
-        and _equal(getattr(a, "__defaults__", None), getattr(b, "__defaults__", None))
-        and _equal(
-            getattr(a, "__kwdefaults__", None), getattr(b, "__kwdefaults__", None)
-        )
-        and _same_closure(a, b, seen)
+        isinstance(a, types.FunctionType)
+        and isinstance(b, types.FunctionType)
+        and a.__closure__ is None
+        and b.__closure__ is None
+        and "<" not in a.__qualname__  # not a lambda, nor local to a function
+        and (a.__module__, a.__qualname__) == (b.__module__, b.__qualname__)
     )
-
-
-def _same_code(a: Any, b: Any, /) -> bool:
-    """Same module, code and bound instance.
-
-    Not the file name or line: a re-run notebook cell has new ones.
-    """
-    return (
-        getattr(a, "__module__", None) == getattr(b, "__module__", None)
-        and getattr(a, "__self__", None) is getattr(b, "__self__", None)
-        and _code_key(a.__code__) == _code_key(b.__code__)
-    )
-
-
-def _code_key(code: Any, /) -> tuple:
-    # A constant with its type, as `1 == 1.0 == True`.
-    consts = tuple(
-        _code_key(c) if hasattr(c, "co_code") else (type(c), _nan_safe(c))
-        for c in code.co_consts
-    )
-    return (code.co_name, code.co_code, consts, code.co_names, code.co_varnames)
-
-
-def _nan_safe(c: Any, /) -> Any:
-    # `nan != nan`: compare a float constant by its text instead.
-    return repr(c) if isinstance(c, (float, complex)) else c
-
-
-def _same_closure(a: Any, b: Any, seen: set, /) -> bool:
-    cells_a, cells_b = a.__closure__ or (), b.__closure__ or ()
-    if len(cells_a) != len(cells_b):
-        return False
-    for cell_a, cell_b in zip(cells_a, cells_b, strict=True):
-        x, y = _contents(cell_a), _contents(cell_b)
-        if x is y or (x is cell_a and y is cell_b):  # the same, or both empty
-            continue
-        if callable(x) and callable(y):
-            if not _same_definition(x, y, seen):
-                return False
-        elif not _equal(x, y):
-            return False
-    return True
-
-
-def _contents(cell: Any, /) -> Any:
-    try:
-        return cell.cell_contents
-    except ValueError:  # an empty cell
-        return cell
-
-
-def _equal(x: Any, y: Any, /) -> bool:
-    """`x == y`, also for arrays, and for containers of them."""
-    if x is y:
-        return True
-    if isinstance(x, (tuple, list)) and isinstance(y, (tuple, list)):
-        return (
-            type(x) is type(y)
-            and len(x) == len(y)
-            and all(_equal(a, b) for a, b in zip(x, y, strict=True))
-        )
-    if isinstance(x, dict) and isinstance(y, dict):
-        return x.keys() == y.keys() and all(_equal(x[k], y[k]) for k in x)
-    if hasattr(x, "shape") or hasattr(y, "shape"):  # arrays: `==` broadcasts
-        try:
-            return (
-                getattr(x, "shape", None) == getattr(y, "shape", None)
-                and getattr(x, "dtype", None) == getattr(y, "dtype", None)
-                and bool(np.array_equal(x, y))  # pyright: ignore[reportArgumentType]
-            )
-        except Exception:  # noqa: BLE001
-            return False
-    try:
-        return bool(x == y)
-    except Exception:  # noqa: BLE001
-        return False
 
 
 def _describe(fn: Any, /) -> str:

@@ -72,7 +72,9 @@ From working through the known limitations below
 
 - `quax.register` warns when a rule replaces an earlier one for the same
   primitive, signature and precedence, which plum used to do silently. The
-  warning points at the second registration. A rule with a forward-reference
+  warning points at the second registration. Re-running the same module-level
+  definition (a notebook cell) is quiet; a lambda, closure or partial
+  registered again counts as a new rule. A rule with a forward-reference
   annotation is not checked.
 - `jax.checkpoint` *inside* `quaxify` works for every Quax type: a new rule for
   `remat_p` quaxifies the body and checkpoints it again. It used to materialise
