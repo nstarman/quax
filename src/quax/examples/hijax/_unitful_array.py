@@ -363,13 +363,19 @@ class UnitfulArrayTy(HiType):
             # `PartitionSpec` only, so a hijax output's has to be checked here.
             # Axes an enclosing `shard_map` made manual may vary freely, as
             # JAX's own check allows.
-            named = {n for e in spec.spec if e is not None for n in _names(e)}
+            # Unreduced and reduced axes count as JAX's check counts them.
+            pspec = spec.spec
+            named = {n for e in pspec if e is not None for n in _names(e)}
+            named |= set(getattr(pspec, "unreduced", ())) | set(
+                getattr(pspec, "reduced", ())
+            )
             named |= set(getattr(mesh, "manual_axes", ()))
-            if extra := set(self._lo.mat.varying) - named:
+            if extra := set(self._lo.mat.vur) - named:
                 axes = ", ".join(sorted(map(str, extra)))
                 msg = (
                     f"shard_map out_specs {spec} require replication over "
-                    f"{axes}, but this {self.str_short()} output varies over it."
+                    f"{axes}, but this {self.str_short()} output varies (or is "
+                    "unreduced) over it."
                 )
                 raise ValueError(msg)
         return self._with_lo(self._lo.unshard(mesh, check_vma, spec.spec))

@@ -219,9 +219,8 @@ def _signatures(rule: Any, precedence: int, /) -> "list[plum.Signature] | None":
     )
     types = tuple(signature.types)
     return [signature] + [
-        plum.Signature(
-            *types[: len(types) - k], varargs=signature.varargs, precedence=precedence
-        )
+        # Without varargs, as plum's own expansion makes them.
+        plum.Signature(*types[: len(types) - k], precedence=precedence)
         for k in range(1, min(defaulted, len(types)) + 1)
     ]
 
@@ -282,6 +281,9 @@ def _same_definition(a: Any, b: Any, /) -> bool:
         and b.__closure__ is None
         and "<" not in a.__qualname__  # not a lambda, nor local to a function
         and (a.__module__, a.__qualname__) == (b.__module__, b.__qualname__)
+        # Not two definitions under one name (`def _` twice in a file); the
+        # file name is left out, as a re-run notebook cell gets a new one.
+        and a.__code__.co_firstlineno == b.__code__.co_firstlineno
     )
 
 

@@ -426,7 +426,8 @@ def test_closures_over_arrays_of_different_shapes_warn():
         quax.register(primitive)(make(jnp.array([2.0])))
 
 
-def test_a_rule_with_varargs_and_a_default_is_not_misreported(recwarn):
+def test_replacing_the_short_form_of_a_rule_with_varargs_warns():
+    """Plum's shortened signatures for defaults drop the varargs."""
     primitive = _fresh("test_varargs_default")
 
     def with_rest(x: Boxed, y: int = 1, *rest: int) -> Any:
@@ -436,6 +437,22 @@ def test_a_rule_with_varargs_and_a_default_is_not_misreported(recwarn):
         return 2
 
     quax.register(primitive)(with_rest)
-    quax.register(primitive)(without)
+    with pytest.warns(UserWarning, match=r"without.* replaces .*with_rest"):
+        quax.register(primitive)(without)
 
-    assert not [w for w in recwarn.list if "replaces" in str(w.message)]
+
+def test_two_definitions_under_one_name_warn():
+    """`def _` twice in one module: same name, different definitions."""
+    primitive = _fresh("test_same_name")
+    namespace = {"__name__": "rules_module", "Boxed": Boxed, "Any": Any}
+    rules = []
+    for source in (
+        "def _(x: Boxed) -> Any:\n    return 1\n",
+        "\n\n\ndef _(x: Boxed) -> Any:\n    return 2\n",  # further down
+    ):
+        exec(compile(source, "rules_module.py", "exec"), namespace)  # noqa: S102
+        rules.append(namespace["_"])
+
+    quax.register(primitive)(rules[0])
+    with pytest.warns(UserWarning, match="replaces"):
+        quax.register(primitive)(rules[1])

@@ -78,7 +78,9 @@ From working through the known limitations below
   annotation is not checked.
 - `jax.checkpoint` *inside* `quaxify` works for every Quax type: a new rule for
   `remat_p` quaxifies the body and checkpoints it again. It used to materialise
-  each value, which `LoraArray` and the hijax `Unitful` refuse.
+  each value, which `LoraArray` and the hijax `Unitful` refuse. The body's own
+  operations still need rules: `checkpoint_name` (`name_p`) has none, so a
+  name-based policy on a value that refuses to materialise fails.
 - `jax.grad` *inside* `quaxify` runs on a `HiValue`: summing two cotangents
   (`add_any`) now uses the hijax type's own `vspace_add`.
 - `quax.experimental.hijax` re-exports `HiPspec`.

@@ -908,3 +908,25 @@ def test_adding_cotangents_of_a_type_without_vspace_add_falls_back():
             add_any_hivalue_hivalue(x, x)
     finally:
         UnitfulArrayTy.vspace_add = original
+
+
+def test_an_unreduced_output_under_a_replicated_out_spec_is_refused():
+    from types import SimpleNamespace
+
+    from jax.sharding import PartitionSpec as P
+
+    from quax.examples.hijax import UnitfulArrayPspec, UnitfulArrayTy
+
+    # A stand-in for an array type unreduced over "i", as JAX builds inside a
+    # `shard_map` with explicit axes.
+    lo = SimpleNamespace(
+        mat=SimpleNamespace(vur=frozenset({"i"}), varying=frozenset()),
+        sharding=SimpleNamespace(spec=P()),
+        str_short=lambda *a, **k: "float32[2]{U:i}",
+    )
+
+    ty = UnitfulArrayTy((2,), jnp.float32, ((meters, 1),))
+    object.__setattr__(ty, "lo", lo)
+
+    with pytest.raises(ValueError, match="require replication"):
+        ty.unshard(None, True, UnitfulArrayPspec(P()))

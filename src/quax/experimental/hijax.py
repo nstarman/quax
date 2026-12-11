@@ -42,7 +42,7 @@ from jax._src.ad_util import add_jaxvals_p
 from jaxtyping import ArrayLike
 
 from .._compat import hi_aval, JAX_VERSION
-from .._dispatch import register
+from .._dispatch import _default_process, register
 from .._quaxify import quaxify
 from .._values import ArrayValue, Value, ValueLike
 
@@ -272,10 +272,15 @@ def add_any_hivalue_hivalue(x: HiValue, y: HiValue, /) -> Any:
     hijax's own autodiff needs the same thing.
     """
     ty = jax.typeof(x.leaf)
-    if type(ty).vspace_add is HiType.vspace_add:
-        # Only a type whose tangents are themselves hi must define it; for any
-        # other, do what Quax does for a primitive with no rule.
-        return type(x).default(add_jaxvals_p, (x, y), {})
+    if (
+        type(x) is not type(y)
+        or type(ty) is not type(jax.typeof(y.leaf))
+        or type(ty).vspace_add is HiType.vspace_add
+    ):
+        # Only a type whose tangents are themselves hi must define it, and only
+        # for two of its own values; otherwise do what Quax does for a
+        # primitive with no rule.
+        return _default_process(add_jaxvals_p, (x, y), {})
     return _rewrap(type(x), (x, y), ty.vspace_add(x.leaf, y.leaf))
 
 
