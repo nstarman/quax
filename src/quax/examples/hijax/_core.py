@@ -120,7 +120,9 @@ quax.register(lax.reduce_sum_p, unwrap=Unitful)(
 
 # Autodiff sums cotangents with `add_any`. One that JAX started as plain zeros
 # (a `scan` accumulator, say) is added in the other one's units: the generic
-# `HiValue` rule would add it as a dimensionless array, a unit error.
+# `HiValue` rule would add it as a dimensionless array, a unit error. Two
+# cotangents summed here are for one primal, so in a program whose units are
+# consistent they have the same units; a plain one is taken to have them.
 def _add_cotangents(x: Any, y: Any, /) -> Any:
     if not isinstance(x, UnitfulArray):
         x = hi.wrap(x, jax.typeof(y).units)

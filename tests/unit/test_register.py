@@ -456,3 +456,18 @@ def test_a_rule_with_a_forward_reference_registers_quietly(recwarn):
     quax.register(primitive)(fwd_boxed)
 
     assert not recwarn.list
+
+
+def test_re_running_a_rule_with_a_nan_constant_is_quiet(recwarn):
+    primitive = _fresh("test_nan")
+
+    def make():
+        def nan_boxed(x: Boxed) -> Any:
+            return float("nan") if x is None else 1e400 * 0
+
+        return nan_boxed
+
+    quax.register(primitive)(make())
+    quax.register(primitive)(make())
+
+    assert not recwarn.list

@@ -314,9 +314,15 @@ def _same_code(a: Any, b: Any, /) -> bool:
 def _code_key(code: Any, /) -> tuple:
     # A constant with its type, as `1 == 1.0 == True`.
     consts = tuple(
-        _code_key(c) if hasattr(c, "co_code") else (type(c), c) for c in code.co_consts
+        _code_key(c) if hasattr(c, "co_code") else (type(c), _nan_safe(c))
+        for c in code.co_consts
     )
     return (code.co_name, code.co_code, consts, code.co_names, code.co_varnames)
+
+
+def _nan_safe(c: Any, /) -> Any:
+    # `nan != nan`: compare a float constant by its text instead.
+    return repr(c) if isinstance(c, (float, complex)) else c
 
 
 def _same_closure(a: Any, b: Any, seen: set, /) -> bool:

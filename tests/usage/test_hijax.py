@@ -791,3 +791,61 @@ def test_an_eager_scan_over_a_sharded_value_outside_a_mesh(no_tracer_leak_check)
     )(Unitful(xs, meters))
 
     assert out.array.shape == (3, 2 * n)
+
+
+def test_a_plain_operand_first_keeps_the_unitful_ones_sharding(no_tracer_leak_check):
+    from jax.sharding import AxisType, NamedSharding, PartitionSpec as P
+
+    n = len(jax.devices())
+    mesh = jax.make_mesh((n,), ("i",), axis_types=(AxisType.Explicit,))
+    with jax.set_mesh(mesh):
+        a = jax.device_put(jnp.arange(2.0 * n), NamedSharding(mesh, P("i")))
+        b = jnp.ones(2 * n)
+        g = jax.jit(
+            jax.grad(
+                lambda a: hijax.unwrap(hijax.sum(hijax.mul(b, hijax.wrap(a, meters))))
+            )
+        )(a)
+    assert jnp.allclose(g, b)
+
+
+def test_types_differing_only_in_sharding_print_differently():
+    from jax.sharding import AxisType, NamedSharding, PartitionSpec as P
+
+    n = len(jax.devices())
+    if n == 1:
+        pytest.skip("needs more than one device")
+    mesh = jax.make_mesh((n,), ("i",), axis_types=(AxisType.Explicit,))
+    with jax.set_mesh(mesh):
+        a = jax.device_put(jnp.ones(2 * n), NamedSharding(mesh, P("i")))
+        sharded = jax.typeof(hijax.wrap(a, meters))
+        plain = jax.typeof(hijax.wrap(jnp.ones(2 * n), meters))
+    assert str(sharded) != str(plain)
+
+
+def test_a_types_hash_does_not_depend_on_how_the_dtype_was_spelled():
+    from quax.examples.hijax import UnitfulArrayTy
+
+    a = UnitfulArrayTy((4,), jnp.float32, ((meters, 1),))
+    b = jax.typeof(hijax.wrap(jnp.zeros(4), meters))
+    assert a == b
+    assert b in {a}
+
+
+@pytest.mark.skipif(
+    JAX_VERSION < Version("0.12.0"),
+    reason="before 0.12, jax.checkpoint itself drops a type its body makes",
+)
+def test_checkpoint_keeps_a_hijax_value_the_body_makes(no_tracer_leak_check):
+    from quax.examples.lora import LoraArray
+
+    w = LoraArray(jnp.ones((3, 3)), rank=1, key=jax.random.key(0))
+    x = jnp.ones(3)
+
+    def f(w, x):
+        return hijax.wrap(x @ w, meters)
+
+    out = quax.quaxify(jax.checkpoint(f))(w, x)
+
+    assert isinstance(out, UnitfulArray)
+    assert jax.typeof(out).units == ((meters, 1),)

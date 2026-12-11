@@ -36,6 +36,7 @@ from typing import Any, TypeAlias
 import jax
 import jax._src.core as jax_core
 import jax.numpy as jnp
+import numpy as np
 from jax._src.interpreters import ad
 from jaxtyping import ArrayLike
 
@@ -278,6 +279,8 @@ class UnitfulArrayTy(HiType):
         return [self._lo]
 
     def __post_init__(self) -> None:
+        # `jnp.float32 == np.dtype("float32")`, but their hashes differ.
+        object.__setattr__(self, "dtype", np.dtype(self.dtype))
         # Built once: a `ShapedArray` takes the mesh current when it is made,
         # and the type's hash must not change with the mesh later.
         if self.lo is None:
@@ -402,7 +405,12 @@ class UnitfulArrayTy(HiType):
     # -- printing
     def str_short(self, short_dtypes: bool = False, **kwargs: Any) -> str:
         dims = ",".join(map(str, self.shape))
-        return f"u[{dims}]{{{str_units(self.units)}}}"
+        out = f"u[{dims}]{{{str_units(self.units)}}}"
+        # Part of the type too, so show it when it is not the default: two
+        # types that print the same must not differ in an error message.
+        if _explicit_sharding(self) is not None or _lo_varying(self._lo):
+            out += f"<{self._lo.str_short(short_dtypes)}>"
+        return out
 
     __repr__ = str_short
 
@@ -501,7 +509,13 @@ def _result_type(x_aval: Any, y_aval: Any, units: Units, /) -> UnitfulArrayTy:
     dtype = _promote(x_aval, y_aval)
     template = x_aval if x_aval.shape == shape else y_aval
     other = y_aval if template is x_aval else x_aval
-    out = _unitful_ty(template, shape, dtype, units)  # pyright: ignore[reportArgumentType]
+    spec = None
+    if other.shape == shape:  # both full size: an axis is partitioned if either is
+        spec = tuple(
+            a if a is not None else b
+            for a, b in zip(_spec_of(template), _spec_of(other), strict=True)
+        )
+    out = _unitful_ty(template, shape, dtype, units, spec=spec)  # pyright: ignore[reportArgumentType]
     return UnitfulArrayTy(out.shape, out.dtype, units, _join_varying(out._lo, other))
 
 
