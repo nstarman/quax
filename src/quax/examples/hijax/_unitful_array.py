@@ -165,23 +165,25 @@ class UnitfulArray(metaclass=_UnitfulArrayMeta):
     # tree holding one of these. Each applies a primitive below; under a trace
     # the same operators are forwarded through the type (`UnitfulArrayTy._mul`
     # and so on), since a tracer is not an instance of this class.
-    def __add__(self, other: Any) -> "UnitfulArray":
-        return add(self, other)
+    # An operand that is not a JAX type gets `NotImplemented`, so that Python
+    # tries its own reflected method.
+    def __add__(self, other: Any) -> Any:
+        return add(self, other) if _is_jax(other) else NotImplemented
 
-    def __radd__(self, other: Any) -> "UnitfulArray":
-        return add(other, self)
+    def __radd__(self, other: Any) -> Any:
+        return add(other, self) if _is_jax(other) else NotImplemented
 
-    def __sub__(self, other: Any) -> "UnitfulArray":
-        return add(self, _negate(other))
+    def __sub__(self, other: Any) -> Any:
+        return add(self, _negate(other)) if _is_jax(other) else NotImplemented
 
-    def __rsub__(self, other: Any) -> "UnitfulArray":
-        return add(other, _negate(self))
+    def __rsub__(self, other: Any) -> Any:
+        return add(other, _negate(self)) if _is_jax(other) else NotImplemented
 
-    def __mul__(self, other: Any) -> "UnitfulArray":
-        return mul(self, other)
+    def __mul__(self, other: Any) -> Any:
+        return mul(self, other) if _is_jax(other) else NotImplemented
 
-    def __rmul__(self, other: Any) -> "UnitfulArray":
-        return mul(other, self)
+    def __rmul__(self, other: Any) -> Any:
+        return mul(other, self) if _is_jax(other) else NotImplemented
 
     def __neg__(self) -> "UnitfulArray":
         return _negate(self)
@@ -918,7 +920,11 @@ class Sum(_Differentiable):
 
     def expand(self, q: UnitfulArray) -> UnitfulArray:
         # `jnp.sum` would widen a small integer type to int32.
-        array = jax.lax.reduce_sum(_strong(q.array), self.axes)
+        array = _strong(q.array)
+        if array.dtype == bool:  # `reduce_sum` refuses bool; `jnp` counts them
+            array = jnp.sum(array, axis=self.axes)
+        else:
+            array = jax.lax.reduce_sum(array, self.axes)
         return _as_declared(array, self.out_aval)
 
     def jvp(self, primals: Any, tangents: Any) -> Any:
@@ -1104,6 +1110,15 @@ def _match_varying(x: Any, y: Any, /) -> tuple[Any, Any]:
     return pcast_varying(x, vy - vx), pcast_varying(y, vx - vy)
 
 
+def _is_jax(x: Any, /) -> bool:
+    """Whether `x` is something JAX can type: an array, a scalar, a tracer."""
+    try:
+        jax.typeof(x)
+    except TypeError:
+        return False
+    return True
+
+
 def _check_pspec(spec: Any, /) -> "UnitfulArrayPspec":
     if not isinstance(spec, UnitfulArrayPspec):
         msg = (
@@ -1142,7 +1157,11 @@ def sum(q: UnitfulArray, axes: tuple[int, ...] | None = None, /) -> UnitfulArray
     ndim = len(jax.typeof(q).shape)
     if axes is None:
         axes = tuple(builtins.range(ndim))
-    return Sum(jax.typeof(q), tuple(a % ndim if ndim else a for a in axes))(q)
+    for a in axes:
+        if not -ndim <= a < ndim:
+            msg = f"axis {a} is out of range for a unitful array of rank {ndim}"
+            raise ValueError(msg)
+    return Sum(jax.typeof(q), tuple(a + ndim if a < 0 else a for a in axes))(q)
 
 
 def broadcast_in_dim(

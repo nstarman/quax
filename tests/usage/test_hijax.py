@@ -974,3 +974,33 @@ def test_sum_over_a_negative_axis():
 
     assert jax.typeof(out).shape == (2,)
     assert jnp.array_equal(hijax.unwrap(out), jnp.full(2, 3.0))
+
+
+@pytest.mark.parametrize("axis", [2, -3])
+def test_sum_over_an_out_of_range_axis_raises(axis):
+    q = hijax.wrap(jnp.ones((2, 3)), meters)
+
+    with pytest.raises(ValueError, match="out of range"):
+        hijax.sum(q, (axis,))
+
+
+def test_summing_a_bool_array_runs():
+    q = hijax.wrap(jnp.array([True, False]), ())
+
+    out = hijax.sum(q)
+
+    assert hijax.unwrap(out).dtype == jax.typeof(out).dtype
+
+
+def test_an_operand_jax_cannot_type_gets_its_own_reflected_method():
+    class Other:
+        def __rmul__(self, q):
+            return "other"
+
+        def __radd__(self, q):
+            return "other"
+
+    q = hijax.wrap(jnp.ones(3), meters)
+
+    assert q * Other() == "other"
+    assert q + Other() == "other"
