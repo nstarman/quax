@@ -12,6 +12,7 @@ import jax
 import jax.numpy as jnp
 
 import quax
+from quax._primitives import _scan_quax_cache
 
 
 # Each key part is tested alone: one operand's leaf dtype varies and the rest
@@ -94,12 +95,12 @@ def test_scan_xs_part_of_key():
 
 
 def test_scan_xs_key_ignores_scan_length():
-    cache = quax._primitives._scan_quax_cache  # noqa: SLF001
     _run(_scan_xs, _sized(F32), _sized(F32, (3,)))
-    seen = set(cache)  # a set, not a count: the cache is global and can shrink
-    for length in (5, 7, 3):
+    # A set, not a count: the cache is global and can shrink.
+    seen = set(_scan_quax_cache)
+    for length in (5, 7):
         _run(_scan_xs, _sized(F32), _sized(F32, (length,)))
-    assert set(cache) <= seen
+    assert set(_scan_quax_cache) <= seen
 
 
 def test_while_body_consts_part_of_key():

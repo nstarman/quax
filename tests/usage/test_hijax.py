@@ -16,6 +16,7 @@ from packaging.version import Version
 
 import quax
 from quax._compat import JAX_VERSION
+from quax._primitives import _scan_quax_cache
 
 
 hijax = pytest.importorskip(
@@ -216,20 +217,20 @@ def test_scan_xs_key_holds_the_units(no_tracer_leak_check):
     def f(c, xs):
         return jax.lax.scan(lambda c, x: (c + 1.0, x * 2.0), c, xs)[1]
 
-    cache = quax._primitives._scan_quax_cache  # noqa: SLF001
-    before = set(cache)
+    before = set(_scan_quax_cache)
 
-    def run(units, n):
-        xs = Unitful(jnp.arange(2.0 * n).reshape(n, 2), units)
+    def run(units):
+        xs = Unitful(jnp.arange(6.0).reshape(3, 2), units)
         out = quax.quaxify(f)(jnp.zeros(()), xs)
         assert out.units == ((units, 1),)
 
-    run(meters, 3)
-    run(seconds, 3)
-    keys = set(cache) - before
+    run(meters)
+    run(seconds)
+    keys = set(_scan_quax_cache) - before
     assert len(keys) == 2  # one per unit
-    run(meters, 3)
-    assert set(cache) - before <= keys  # the second meters call reuses its entry
+    run(meters)
+    # The second meters call reuses its entry.
+    assert set(_scan_quax_cache) - before <= keys
 
 
 def test_scan_under_jit_and_grad(no_tracer_leak_check, length):
