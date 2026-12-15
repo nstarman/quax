@@ -16,6 +16,7 @@ from ._compat import (
     is_early_inline,
     jit_p,
     scan_bind_params,
+    typeof,
     unpack_scan_args,
 )
 from ._dispatch import register
@@ -103,7 +104,7 @@ def _leaf_types(leaves: Any) -> tuple[Any, ...]:
     the same `aval()`, so the same outer jaxpr). A quaxified body traced for
     one set of leaf types is wrong for another, so the types are part of the key.
     """
-    return tuple(core.typeof(x) for x in leaves)
+    return tuple(typeof(x) for x in leaves)
 
 
 # One retrace settles a wrapper change; anything still moving after that is not
@@ -291,7 +292,7 @@ def cond_quax(
 
 
 # Cache for scan_quax: (id(jaxpr), consts_treedef, carry_treedef, xs_treedef,
-#   leaf types)
+#   consts and carry leaf types, xs per-step types)
 #   -> (jaxpr_wref, quax_jaxpr, out_treedef, nc, nv)
 # nc/nv = number of flat consts/carry leaves.
 # entry[0] is a weakref; the finalizer evicts the entry when the jaxpr is
@@ -299,20 +300,25 @@ def cond_quax(
 _scan_quax_cache: dict[tuple, tuple] = {}
 
 
-def _scan_slice(x: Any, length: int) -> Any:
-    """An abstract stand-in for one step of the scanned-over input `x`.
+def _scan_step_type(x: Any, length: int) -> Any:
+    """The type of one step of the scanned-over input `x`: the body's view of it.
 
-    A plain array becomes a `ShapeDtypeStruct` of its shape without the leading
+    A plain array gives a `ShapeDtypeStruct` of its shape without the leading
     axis. A hijax value cannot: that would drop its type, so the body would be
     traced on the low-level array and miss the rules registered for the type.
     Instead ask the type itself for its per-step type (the same `dec_rank` that
-    `lax.scan` uses) and stand in a zero of it.
+    `lax.scan` uses).
     """
     aval = core.typeof(x)
     if getattr(aval, "is_high", False):
-        step: Any = core.mapped_leading_aval(length, aval)  # a HiType
-        return step.vspace_zero()
+        return core.mapped_leading_aval(length, aval)  # a HiType
     return jax.ShapeDtypeStruct(x.shape[1:], x.dtype)
+
+
+def _scan_slice(x: Any, length: int) -> Any:
+    """An abstract stand-in for one step of the scanned-over input `x`."""
+    step = _scan_step_type(x, length)
+    return step if isinstance(step, jax.ShapeDtypeStruct) else step.vspace_zero()
 
 
 @register(jax.lax.scan_p)
@@ -327,8 +333,10 @@ def scan_quax(*args: ArrayValue | ArrayLike, jaxpr, **kwargs: Any) -> Any:
     0.11.0, so both the split and the re-bind go through `_compat`.
 
     The quaxified body jaxpr is cached by ``(id(jaxpr), consts_treedef,
-    carry_treedef, xs_treedef)`` so that repeated calls with the same scan
-    body and pytree structure skip the ``jax.make_jaxpr`` tracing step.
+    carry_treedef, xs_treedef, leaf types)`` so that repeated calls with the
+    same scan body, pytree structure and leaf types skip the
+    ``jax.make_jaxpr`` tracing step. The leaf types of ``xs`` are those of one
+    step, so a different scan length reuses the cached body.
     """
     consts, carry, xs = unpack_scan_args(args, kwargs)
 
@@ -344,7 +352,9 @@ def scan_quax(*args: ArrayValue | ArrayLike, jaxpr, **kwargs: Any) -> Any:
         c_tree,
         v_tree,
         x_tree,
-        _leaf_types((*consts_flat, *carry_flat, *xs_flat)),
+        _leaf_types((*consts_flat, *carry_flat)),
+        # The body sees one step of xs, so the scan length is not part of its type.
+        tuple(_scan_step_type(x, kwargs["length"]) for x in xs_flat),
     )
     entry = _scan_quax_cache.get(key)
     if entry is None:
