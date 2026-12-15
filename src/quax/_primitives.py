@@ -309,16 +309,10 @@ def _scan_step_type(x: Any, length: int) -> Any:
     Instead ask the type itself for its per-step type (the same `dec_rank` that
     `lax.scan` uses).
     """
-    aval = core.typeof(x)
+    aval = typeof(x)
     if getattr(aval, "is_high", False):
         return core.mapped_leading_aval(length, aval)  # a HiType
     return jax.ShapeDtypeStruct(x.shape[1:], x.dtype)
-
-
-def _scan_slice(x: Any, length: int) -> Any:
-    """An abstract stand-in for one step of the scanned-over input `x`."""
-    step = _scan_step_type(x, length)
-    return step if isinstance(step, jax.ShapeDtypeStruct) else step.vspace_zero()
 
 
 @register(jax.lax.scan_p)
@@ -347,14 +341,14 @@ def scan_quax(*args: ArrayValue | ArrayLike, jaxpr, **kwargs: Any) -> Any:
     nc = len(consts_flat)
     nv = len(carry_flat)
 
+    steps = [_scan_step_type(x, kwargs["length"]) for x in xs_flat]
     key = (
         id(jaxpr),
         c_tree,
         v_tree,
         x_tree,
         _leaf_types((*consts_flat, *carry_flat)),
-        # The body sees one step of xs, so the scan length is not part of its type.
-        tuple(_scan_step_type(x, kwargs["length"]) for x in xs_flat),
+        tuple(steps),
     )
     entry = _scan_quax_cache.get(key)
     if entry is None:
@@ -362,7 +356,9 @@ def scan_quax(*args: ArrayValue | ArrayLike, jaxpr, **kwargs: Any) -> Any:
         # shape without the leading scan axis). Using an abstract slice rather
         # than a concrete `x[0]` keeps this valid when the scan length is 0,
         # which `x[0]` would index out of bounds.
-        xs_slices = [_scan_slice(x, kwargs["length"]) for x in xs_flat]
+        xs_slices = [
+            s if isinstance(s, jax.ShapeDtypeStruct) else s.vspace_zero() for s in steps
+        ]
         trace_in = (*consts_flat, *carry_flat, *xs_slices)
         fn = core.jaxpr_as_fun(jaxpr)
 
