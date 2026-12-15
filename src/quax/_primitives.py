@@ -16,6 +16,7 @@ from ._compat import (
     is_early_inline,
     jit_p,
     scan_bind_params,
+    typeof,
     unpack_scan_args,
 )
 from ._dispatch import register
@@ -103,7 +104,7 @@ def _leaf_types(leaves: Any) -> tuple[Any, ...]:
     the same `aval()`, so the same outer jaxpr). A quaxified body traced for
     one set of leaf types is wrong for another, so the types are part of the key.
     """
-    return tuple(core.typeof(x) for x in leaves)
+    return tuple(typeof(x) for x in leaves)
 
 
 # One retrace settles a wrapper change; anything still moving after that is not
@@ -274,12 +275,20 @@ def cond_quax(
 
 
 # Cache for scan_quax: (id(jaxpr), consts_treedef, carry_treedef, xs_treedef,
-#   leaf types)
+#   consts and carry leaf types, xs per-step types)
 #   -> (jaxpr_wref, quax_jaxpr, out_treedef, nc, nv)
 # nc/nv = number of flat consts/carry leaves.
 # entry[0] is a weakref; the finalizer evicts the entry when the jaxpr is
 # collected, preventing unbounded growth.
 _scan_quax_cache: dict[tuple, tuple] = {}
+
+
+def _scan_step_type(x: Any) -> Any:
+    """The type of one step of the scanned-over input `x`: the body's view of it.
+
+    A `ShapeDtypeStruct` of its shape without the leading axis.
+    """
+    return jax.ShapeDtypeStruct(x.shape[1:], x.dtype)
 
 
 @register(jax.lax.scan_p)
@@ -294,8 +303,10 @@ def scan_quax(*args: ArrayValue | ArrayLike, jaxpr, **kwargs: Any) -> Any:
     0.11.0, so both the split and the re-bind go through `_compat`.
 
     The quaxified body jaxpr is cached by ``(id(jaxpr), consts_treedef,
-    carry_treedef, xs_treedef)`` so that repeated calls with the same scan
-    body and pytree structure skip the ``jax.make_jaxpr`` tracing step.
+    carry_treedef, xs_treedef, leaf types)`` so that repeated calls with the
+    same scan body, pytree structure and leaf types skip the
+    ``jax.make_jaxpr`` tracing step. The leaf types of ``xs`` are those of one
+    step, so a different scan length reuses the cached body.
     """
     consts, carry, xs = unpack_scan_args(args, kwargs)
 
@@ -306,12 +317,14 @@ def scan_quax(*args: ArrayValue | ArrayLike, jaxpr, **kwargs: Any) -> Any:
     nc = len(consts_flat)
     nv = len(carry_flat)
 
+    steps = [_scan_step_type(x) for x in xs_flat]
     key = (
         id(jaxpr),
         c_tree,
         v_tree,
         x_tree,
-        _leaf_types((*consts_flat, *carry_flat, *xs_flat)),
+        _leaf_types((*consts_flat, *carry_flat)),
+        tuple(steps),
     )
     entry = _scan_quax_cache.get(key)
     if entry is None:
@@ -319,7 +332,7 @@ def scan_quax(*args: ArrayValue | ArrayLike, jaxpr, **kwargs: Any) -> Any:
         # shape without the leading scan axis). Using an abstract slice rather
         # than a concrete `x[0]` keeps this valid when the scan length is 0,
         # which `x[0]` would index out of bounds.
-        xs_slices = [jax.ShapeDtypeStruct(x.shape[1:], x.dtype) for x in xs_flat]
+        xs_slices = list(steps)
         trace_in = (*consts_flat, *carry_flat, *xs_slices)
         fn = core.jaxpr_as_fun(jaxpr)
 
