@@ -912,16 +912,20 @@ class Sum(_Differentiable):
         self.in_avals = (q_aval,)
         shape = tuple(d for i, d in enumerate(q_aval.shape) if i not in axes)
         spec = tuple(p for i, p in enumerate(_spec_of(q_aval)) if i not in axes)
-        self.out_aval = _unitful_ty(
-            q_aval, shape, q_aval.dtype, q_aval.units, spec=spec
+        # Summing a bool counts it, as `jnp.sum` does, in the default int type.
+        dtype = (
+            jax.dtypes.canonicalize_dtype(jnp.int_)
+            if q_aval.dtype == bool
+            else q_aval.dtype
         )
+        self.out_aval = _unitful_ty(q_aval, shape, dtype, q_aval.units, spec=spec)
         self.params = {"axes": axes}
         super().__init__()
 
     def expand(self, q: UnitfulArray) -> UnitfulArray:
         # `jnp.sum` would widen a small integer type to int32.
         array = _strong(q.array)
-        if array.dtype == bool:  # `reduce_sum` refuses bool; `jnp` counts them
+        if array.dtype == bool:  # `reduce_sum` refuses bool
             array = jnp.sum(array, axis=self.axes)
         else:
             array = jax.lax.reduce_sum(array, self.axes)

@@ -984,12 +984,14 @@ def test_sum_over_an_out_of_range_axis_raises(axis):
         hijax.sum(q, (axis,))
 
 
-def test_summing_a_bool_array_runs():
-    q = hijax.wrap(jnp.array([True, False]), ())
+def test_summing_a_bool_array_counts_it():
+    mask = jnp.array([True, True, False])
+    q = hijax.wrap(mask, meters)
 
     out = hijax.sum(q)
 
-    assert hijax.unwrap(out).dtype == jax.typeof(out).dtype
+    assert hijax.unwrap(out) == jnp.sum(mask) == 2
+    assert hijax.unwrap(out).dtype == jax.typeof(out).dtype == jnp.sum(mask).dtype
 
 
 def test_an_operand_jax_cannot_type_gets_its_own_reflected_method():
