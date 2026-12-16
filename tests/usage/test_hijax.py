@@ -16,6 +16,7 @@ from packaging.version import Version
 
 import quax
 from quax._compat import JAX_VERSION
+from quax._primitives import _scan_quax_cache
 
 
 hijax = pytest.importorskip(
@@ -202,6 +203,34 @@ def test_scan_over_a_unitful_inside_quaxify(no_tracer_leak_check):
 
     assert out.units == METERS
     assert jnp.allclose(out.array, jnp.cumsum(jnp.arange(6.0).reshape(3, 2), axis=0))
+
+
+def test_scan_xs_key_holds_the_units(no_tracer_leak_check):
+    """The hijax type of one step of `xs` is part of the scan cache key.
+
+    A `Unitful` reports one `aval()` for every unit, so a jitted scan shares its
+    outer jaxpr across units. With a plain carry, only the per-step type of `xs`
+    tells the calls apart.
+    """
+
+    @jax.jit
+    def f(c, xs):
+        return jax.lax.scan(lambda c, x: (c + 1.0, x * 2.0), c, xs)[1]
+
+    before = set(_scan_quax_cache)
+
+    def run(units):
+        xs = Unitful(jnp.arange(6.0).reshape(3, 2), units)
+        out = quax.quaxify(f)(jnp.zeros(()), xs)
+        assert out.units == ((units, 1),)
+
+    run(meters)
+    run(seconds)
+    keys = set(_scan_quax_cache) - before
+    assert len(keys) == 2  # one per unit
+    run(meters)
+    # The second meters call reuses its entry.
+    assert set(_scan_quax_cache) - before <= keys
 
 
 def test_scan_under_jit_and_grad(no_tracer_leak_check, length):
