@@ -1103,6 +1103,45 @@ def test_a_value_made_outside_a_mesh_meets_a_sharded_one(no_tracer_leak_check):
     assert jnp.allclose(hijax.unwrap(product), a * a)
 
 
+@pytest.mark.parametrize("order", ["sharded_first", "sharded_second"])
+def test_an_operand_with_no_mesh_meets_a_sharded_one(order, no_tracer_leak_check):
+    from jax.sharding import AxisType, NamedSharding, PartitionSpec as P
+
+    n = len(jax.devices())
+    mesh = jax.make_mesh((n,), ("i",), axis_types=(AxisType.Explicit,))
+    x = jnp.arange(2.0 * n)
+    q = hijax.wrap(jax.device_put(x, NamedSharding(mesh, P("i"))), meters)
+    plain = jnp.ones(2 * n)
+    args = (q, plain) if order == "sharded_first" else (plain, q)
+
+    out = hijax.mul(*args)
+
+    assert jnp.allclose(hijax.unwrap(out), x)
+    assert jax.typeof(out).sharding.spec == P("i")
+
+
+@pytest.mark.parametrize("axis_type", ["Auto", "Explicit"])
+def test_a_fresh_value_matches_a_sharded_one_in_cond_and_scan(
+    axis_type, no_tracer_leak_check
+):
+    """As for plain arrays, a value with no mesh matches one on a mesh."""
+    from jax.sharding import AxisType, NamedSharding, PartitionSpec as P
+
+    n = len(jax.devices())
+    mesh = jax.make_mesh((n,), ("i",), axis_types=(getattr(AxisType, axis_type),))
+    x = jnp.arange(2.0 * n)
+    q = hijax.wrap(jax.device_put(x, NamedSharding(mesh, P("i"))), meters)
+
+    def fresh(_):
+        return hijax.wrap(jnp.zeros(x.shape), meters)
+
+    out = jax.lax.cond(True, lambda a: a, fresh, q)
+    carry, _ = jax.lax.scan(lambda c, _: (fresh(c), None), q, length=2)
+
+    assert jnp.allclose(hijax.unwrap(out), x)
+    assert jnp.allclose(hijax.unwrap(carry), 0.0)
+
+
 def test_an_operand_jax_cannot_type_gets_its_own_reflected_method():
     class Other:
         def __rmul__(self, q):

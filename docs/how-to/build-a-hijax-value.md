@@ -362,7 +362,9 @@ Quax's:
   and a `sharding` property on it, and a `HiPspec` for its specs;
   `UnitfulArrayTy` and `UnitfulArrayPspec` in `quax.examples.hijax` show how.
   Keep the wrapped array's type (its sharding and the mesh axes it varies over)
-  in your type and in its equality, since JAX caches traces by type; check
+  in your type and in its equality, since JAX caches traces by type (compare
+  it with `jax._src.core.typematch`, as JAX compares plain array types, so a
+  value with no mesh still matches one on a mesh); check
   replication in `unshard`, since JAX checks only a plain `PartitionSpec`; and
   register a rule for `pvary` so that `jnp` can mix your value with a varying
   plain array.

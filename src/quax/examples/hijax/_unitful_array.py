@@ -250,16 +250,19 @@ class UnitfulArrayTy(HiType):
     # axes are of its own: JAX caches traces by type, and a trace made for a
     # replicated value must not be reused for one that varies. `lo=None` and
     # the plain `ShapedArray` it stands for are the same type.
+    # The array types match as JAX matches two plain array types (`cond`
+    # branches, a `scan` carry): a mesh with no explicit axes, or none at all,
+    # does not count. The hash leaves the sharding out, so it agrees.
     def __eq__(self, other: object) -> bool:
-        return isinstance(other, UnitfulArrayTy) and (
-            self.shape,
-            self.dtype,
-            self.units,
-            self._lo,
-        ) == (other.shape, other.dtype, other.units, other._lo)
+        return (
+            isinstance(other, UnitfulArrayTy)
+            and (self.shape, self.dtype, self.units)
+            == (other.shape, other.dtype, other.units)
+            and jax_core.typematch(self._lo, other._lo)
+        )
 
     def __hash__(self) -> int:
-        return hash((self.shape, self.dtype, self.units, self._lo))
+        return hash((self.shape, self.dtype, self.units, _lo_varying(self._lo)))
 
     # -- attributes JAX reads off an aval
     # `lax.scan` reads `.mat` (0.10.2, 0.11.0) or `.vma` (0.9.x) off a carry's
@@ -533,6 +536,10 @@ def _result_type(x_aval: Any, y_aval: Any, units: Units, /) -> UnitfulArrayTy:
     dtype = _promote(x_aval, y_aval)
     template = x_aval if x_aval.shape == shape else y_aval
     other = y_aval if template is x_aval else x_aval
+    if other.shape == shape and _mesh_of(template).empty:
+        # The result's sharding is built on the template's mesh: take the
+        # operand that has one, which may partition an axis.
+        template, other = other, template
     spec = None
     if other.shape == shape:  # both full size: an axis is partitioned if either is
         spec = tuple(
@@ -618,6 +625,12 @@ def _explicit_sharding(aval: Any, /) -> Any:
     """`aval`'s array sharding if it partitions any axis, else `None`."""
     lo = aval._lo if isinstance(aval, UnitfulArrayTy) else aval
     return lo.sharding if any(p is not None for p in lo.sharding.spec) else None
+
+
+def _mesh_of(aval: Any, /) -> Any:
+    """The mesh of `aval`'s array sharding (empty for an array made outside one)."""
+    lo = aval._lo if isinstance(aval, UnitfulArrayTy) else aval
+    return lo.sharding.mesh
 
 
 def _spec_of(aval: Any, /) -> tuple[Any, ...]:
