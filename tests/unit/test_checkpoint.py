@@ -170,3 +170,17 @@ def test_a_while_loop_body_reused_with_a_value_of_another_rank():
         w = LoraArray(jnp.ones((4, 4)), rank=rank, key=jax.random.key(0))
         out, n = quax.quaxify(run)(w)
         assert n == 2
+
+
+def test_the_rule_takes_a_hijax_argument_beside_a_value():
+    """A concrete hijax value is neither an `ArrayLike` nor a `quax.Value`."""
+    hijax = pytest.importorskip(
+        "quax.examples.hijax", reason="jax.experimental.hijax is unavailable"
+    )
+    from jax._src.ad_checkpoint import remat_p
+
+    from quax._dispatch import _rules
+
+    args = (Unitful(jnp.ones(3), meters), hijax.wrap(jnp.arange(3.0), meters))
+
+    _rules[remat_p].resolve_method(args)  # does not raise

@@ -434,7 +434,7 @@ _bind_when_dense.add(remat_p)
 
 @register(remat_p)
 def remat_quax(
-    *args: ArrayValue | ArrayLike,
+    *args: Any,  # a concrete hijax value is neither an `ArrayLike` nor a Value
     jaxpr: Any,
     prevent_cse: Any,
     **params: Any,
