@@ -423,7 +423,7 @@ def _remat_key_type(x: Any, /) -> Any:
     body depends on them: on their shardings and on which manual axes they vary
     over.
     """
-    aval = core.typeof(x)
+    aval = typeof(x)
     if hi_aval(x) is None:
         return aval
     return (aval, tuple(aval.lo_ty()))

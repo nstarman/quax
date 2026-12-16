@@ -1052,6 +1052,19 @@ def test_summing_a_bool_array_counts_it():
     assert hijax.unwrap(out).dtype == jax.typeof(out).dtype == jnp.sum(mask).dtype
 
 
+def test_an_operand_with_jax_array_gets_its_own_reflected_method():
+    class Wrapper:
+        def __jax_array__(self):
+            return jnp.ones(3)
+
+        def __rmul__(self, q):
+            return "wrapper"
+
+    q = hijax.wrap(jnp.ones(3), meters)
+
+    assert q * Wrapper() == "wrapper"
+
+
 def test_an_operand_jax_cannot_type_gets_its_own_reflected_method():
     class Other:
         def __rmul__(self, q):

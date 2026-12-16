@@ -1123,7 +1123,7 @@ def _is_jax(x: Any, /) -> bool:
     """Whether `x` is something JAX can type: an array, a scalar, a tracer."""
     try:
         jax.typeof(x)
-    except TypeError:
+    except (TypeError, ValueError):  # `ValueError` for a `__jax_array__` object
         return False
     return True
 
