@@ -176,10 +176,10 @@ class UnitfulArray(metaclass=_UnitfulArrayMeta):
         return add(other, self) if _is_jax(other) else NotImplemented
 
     def __sub__(self, other: Any) -> Any:
-        return add(self, _negate(other)) if _is_jax(other) else NotImplemented
+        return sub(self, other) if _is_jax(other) else NotImplemented
 
     def __rsub__(self, other: Any) -> Any:
-        return add(other, _negate(self)) if _is_jax(other) else NotImplemented
+        return sub(other, self) if _is_jax(other) else NotImplemented
 
     def __mul__(self, other: Any) -> Any:
         return mul(self, other) if _is_jax(other) else NotImplemented
@@ -408,10 +408,10 @@ class UnitfulArrayTy(HiType):
         return add(y, x)
 
     def _sub(self, x: Any, y: Any) -> Any:
-        return add(x, _negate(y))
+        return sub(x, y)
 
     def _rsub(self, x: Any, y: Any) -> Any:
-        return add(y, _negate(x))
+        return sub(y, x)
 
     def _mul(self, x: Any, y: Any) -> Any:
         return mul(x, y)
@@ -792,13 +792,15 @@ class Unwrap(_Differentiable):
 class Add(_Differentiable):
     """Add two unitful arrays. Their units must match."""
 
+    _verb = "add {x} to {y}"
+
     def __init__(self, x_aval: Any, y_aval: Any) -> None:
         x_units, y_units = units_of(x_aval), units_of(y_aval)
         if x_units != y_units:
-            msg = (
-                f"cannot add {str_units(x_units)!r} to {str_units(y_units)!r}: "
-                "units differ."
+            verb = self._verb.format(
+                x=repr(str_units(x_units)), y=repr(str_units(y_units))
             )
+            msg = f"cannot {verb}: units differ."
             raise TypeError(msg)
         self.in_avals = (x_aval, y_aval)
         self.out_aval = _result_type(x_aval, y_aval, x_units)
@@ -825,6 +827,36 @@ class Add(_Differentiable):
     def batch(self, axis_data: Any, args: Any, dims: Any) -> Any:
         (x, y), spec = _batched(axis_data.size, args, dims)
         return add(x, y), spec
+
+
+class Sub(Add):
+    """Subtract two unitful arrays. Their units must match.
+
+    A primitive of its own rather than `x + (-y)`: negating first would wrap
+    around for an unsigned `y`, or for the most negative value of a signed one,
+    before the operands are promoted to the result's dtype.
+    """
+
+    _verb = "subtract {y} from {x}"
+
+    def expand(self, x: Any, y: Any) -> UnitfulArray:
+        x_aval, y_aval = self.in_avals
+        array = _lower(x_aval, x) - _lower(y_aval, y)
+        return _as_declared(array, self.out_aval)
+
+    def jvp(self, primals: Any, tangents: Any) -> Any:
+        (x, y), (tx, ty) = primals, tangents
+        tangent = sub(instantiate_zeros(tx), instantiate_zeros(ty))
+        return self(x, y), tangent
+
+    def vjp_bwd_retval(self, res: Any, g: Any) -> Any:
+        g = instantiate_zeros(g)
+        x_aval, y_aval = self.in_avals
+        return (_matching_ct(x_aval, g), _matching_ct(y_aval, _negate(g)))
+
+    def batch(self, axis_data: Any, args: Any, dims: Any) -> Any:
+        (x, y), spec = _batched(axis_data.size, args, dims)
+        return sub(x, y), spec
 
 
 class Mul(_Differentiable):
@@ -1090,6 +1122,12 @@ def add(x: Any, y: Any, /) -> UnitfulArray:
     """Add two unitful arrays of the same units and shape."""
     x, y = _match_varying(x, y)
     return Add(jax.typeof(x), jax.typeof(y))(x, y)
+
+
+def sub(x: Any, y: Any, /) -> UnitfulArray:
+    """Subtract two unitful arrays of the same units and shape."""
+    x, y = _match_varying(x, y)
+    return Sub(jax.typeof(x), jax.typeof(y))(x, y)
 
 
 def mul(x: Any, y: Any, /) -> UnitfulArray:

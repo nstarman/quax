@@ -13,6 +13,7 @@ from ._unitful_array import (
     broadcast_in_dim as broadcast_in_dim,
     int_pow as int_pow,
     mul as mul,
+    sub as sub,
     sum as sum,
     to_units as to_units,
     UnitfulArray as UnitfulArray,

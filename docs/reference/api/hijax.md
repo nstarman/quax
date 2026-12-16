@@ -121,6 +121,8 @@ zero exponents dropped. It is a tuple rather than the `dict` that
 
 ::: quax.examples.hijax.mul
 
+::: quax.examples.hijax.sub
+
 ::: quax.examples.hijax.int_pow
 
 ::: quax.examples.hijax.sum

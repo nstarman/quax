@@ -1142,6 +1142,47 @@ def test_a_fresh_value_matches_a_sharded_one_in_cond_and_scan(
     assert jnp.allclose(hijax.unwrap(carry), 0.0)
 
 
+@pytest.mark.parametrize(
+    ("x", "y", "expected"),
+    [
+        (jnp.array([1.0, 2.0]), jnp.array(1, jnp.uint8), [0.0, 1.0]),
+        (0.5, jnp.array([1, 2], jnp.uint8), [-0.5, -1.5]),
+        (jnp.array([0.0]), jnp.array(-128, jnp.int8), [128.0]),
+    ],
+)
+def test_subtraction_promotes_before_it_negates(x, y, expected, no_tracer_leak_check):
+    """`x - y` is not `x + (-y)`: `-y` wraps around in an integer `y`'s dtype."""
+
+    def unitless(v):
+        return hijax.wrap(v, ()) if isinstance(v, jax.Array) and v.ndim else v
+
+    for a, b in [(unitless(x), y), (x, unitless(y))]:
+        if not any(isinstance(v, UnitfulArray) for v in (a, b)):
+            continue
+        out = a - b
+        assert jnp.array_equal(hijax.unwrap(out), jnp.array(expected))
+        if isinstance(a, UnitfulArray):
+            jitted = jax.jit(lambda a, b: a - b)(a, b)
+            assert jnp.array_equal(hijax.unwrap(jitted), hijax.unwrap(out))
+
+
+def test_subtraction_differentiates():
+    def f(a, b):
+        return hijax.unwrap(hijax.sum(hijax.wrap(a, meters) - hijax.wrap(b, meters)))
+
+    ga, gb = jax.grad(f, argnums=(0, 1))(jnp.ones(3), jnp.ones(3))
+
+    assert jnp.array_equal(ga, jnp.ones(3))
+    assert jnp.array_equal(gb, -jnp.ones(3))
+
+
+def test_subtracting_mismatched_units_says_subtract():
+    q = hijax.wrap(jnp.ones(3), meters)
+
+    with pytest.raises(TypeError, match="cannot subtract"):
+        q - jnp.ones(3)
+
+
 def test_an_operand_jax_cannot_type_gets_its_own_reflected_method():
     class Other:
         def __rmul__(self, q):
