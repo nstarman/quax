@@ -1065,6 +1065,44 @@ def test_an_operand_with_jax_array_gets_its_own_reflected_method():
     assert q * Wrapper() == "wrapper"
 
 
+def test_a_quaxified_value_is_not_taken_for_a_plain_array():
+    """`UnitfulArray * Unitful` must not wrap the `Unitful` in a `UnitfulArray`."""
+    q = hijax.wrap(jnp.arange(3.0), meters)
+
+    with pytest.raises(TypeError, match="unsupported operand"):
+        quax.quaxify(lambda a, b: a * b)(q, Unitful(jnp.arange(3.0), meters))
+
+
+def test_grad_in_a_mesh_of_a_value_made_outside_it(no_tracer_leak_check):
+    from jax.sharding import AxisType
+
+    n = len(jax.devices())
+    mesh = jax.make_mesh((n,), ("i",), axis_types=(AxisType.Explicit,))
+    q = hijax.wrap(jnp.arange(2.0 * n), meters)
+
+    with jax.set_mesh(mesh):
+        g = jax.grad(lambda z: hijax.unwrap(hijax.sum(hijax.mul(z, z))))(q)
+
+    assert jnp.allclose(hijax.unwrap(g), 2 * jnp.arange(2.0 * n))
+
+
+def test_a_value_made_outside_a_mesh_meets_a_sharded_one(no_tracer_leak_check):
+    from jax.sharding import AxisType, NamedSharding, PartitionSpec as P
+
+    n = len(jax.devices())
+    mesh = jax.make_mesh((n,), ("i",), axis_types=(AxisType.Explicit,))
+    a = jnp.arange(2.0 * n)
+    q = hijax.wrap(a, meters)
+
+    with jax.set_mesh(mesh):
+        qs = hijax.wrap(jax.device_put(a, NamedSharding(mesh, P("i"))), meters)
+        total = jax.jit(hijax.add)(q, qs)
+        product = jax.jit(hijax.mul)(q, qs)
+
+    assert jnp.allclose(hijax.unwrap(total), 2 * a)
+    assert jnp.allclose(hijax.unwrap(product), a * a)
+
+
 def test_an_operand_jax_cannot_type_gets_its_own_reflected_method():
     class Other:
         def __rmul__(self, q):

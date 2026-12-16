@@ -51,6 +51,7 @@ from quax.experimental.hijax import (
     ShapedArray,
 )
 
+from ..._trace import _QuaxTracer
 from ..unitful import Dimension
 
 
@@ -433,6 +434,13 @@ class UnitfulArrayTy(HiType):
 
 def _typeof_unitful_array(q: UnitfulArray, /) -> UnitfulArrayTy:
     lo = jax.typeof(q.array).update(weak_type=False)
+    # An array made outside any mesh has an empty mesh in its type. Inside
+    # `jax.set_mesh` give it the current one, as a new array there would get:
+    # the type's equality includes the array type, and the types JAX builds
+    # there (a cotangent, an operand's) carry the current mesh.
+    mesh = jax.sharding.get_abstract_mesh()
+    if lo.sharding.mesh.empty and not mesh.empty:
+        lo = lo.update(sharding=lo.sharding.update(mesh=mesh))
     return UnitfulArrayTy(lo.shape, lo.dtype, q.units, lo)
 
 
@@ -1120,7 +1128,14 @@ def _match_varying(x: Any, y: Any, /) -> tuple[Any, Any]:
 
 
 def _is_jax(x: Any, /) -> bool:
-    """Whether `x` is something JAX can type: an array, a scalar, a tracer."""
+    """Whether `x` is something JAX can type: an array, a scalar, a tracer.
+
+    Not a `quaxify` tracer: its type is the plain array type of the `quax.Value`
+    it holds, which would lose that value's own rules. Its own reflected method
+    dispatches on both.
+    """
+    if isinstance(x, _QuaxTracer):
+        return False
     try:
         jax.typeof(x)
     except (TypeError, ValueError):  # `ValueError` for a `__jax_array__` object
