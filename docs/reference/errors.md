@@ -26,10 +26,10 @@ Messages are quoted from the source of `quax` and `quax.experimental.hijax`.
     **Fix.** Make the body return the same structure it is given. See
     [Control flow](../explanation/control-flow.md#how-it-works).
 
-`` a unitful array's shard_map spec must be a UnitfulArrayPspec, got <spec>; … ``
-:   **When.** A `quax.examples.hijax` unitful array is given a plain
-    `PartitionSpec` in `jax.shard_map`'s `in_specs` or `out_specs`.
-    **Fix.** Wrap it: `UnitfulArrayPspec(P(...))`.
+`` a unitful array's shard_map spec must be a PartitionSpec or a UnitfulArrayPspec, got <spec>. ``
+:   **When.** A `quax.examples.hijax` unitful array is given something else as
+    its `in_specs` or `out_specs` entry in `jax.shard_map`.
+    **Fix.** Pass `P(...)` or `UnitfulArrayPspec(P(...))`.
 
 `` `lax.while_loop` carry changed its number of arrays inside the body, so it cannot be bound against the initial carry. ``
 :   **When.** After the carry structure settles, it flattens to a different number

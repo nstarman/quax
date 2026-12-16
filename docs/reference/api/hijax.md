@@ -39,7 +39,7 @@ operation is an error rather than a silent loss of units.
 | `jax.lax.scan` | Works with a `Unitful` carry, eagerly, under `jit` and under `grad`; no spec needed. Scanning over `Unitful` `xs` needs `length=`. `jax.vmap` of a scan over a `Unitful` carry fails: use `quaxify(vmap(...))` |
 | `jax.jacfwd`, `jax.jacrev`, `jax.hessian` | Not supported on a `Unitful` argument; see the [workaround](../hijax-limits.md#transformations) |
 | `jax.checkpoint`, `jax.linearize` | Supported, inside or outside `quaxify`; see [limits](../hijax-limits.md) for the JAX versions with caveats |
-| `jax.shard_map` | Supported under `jax.jit`, with a [`UnitfulArrayPspec`][quax.examples.hijax.UnitfulArrayPspec] as the `in_specs`/`out_specs` entry. Shard the array before wrapping it: JAX does not check a hijax argument against its spec |
+| `jax.shard_map` | Supported under `jax.jit`, with a [`UnitfulArrayPspec`][quax.examples.hijax.UnitfulArrayPspec] or a plain `PartitionSpec` as the `in_specs`/`out_specs` entry. Shard the array before wrapping it: JAX does not check a hijax argument against its spec |
 | `jax.device_put` | Not supported by JAX for any hijax value. Put the array on its devices before wrapping it |
 
 ## Limitations

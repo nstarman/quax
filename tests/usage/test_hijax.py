@@ -640,15 +640,44 @@ def test_a_hijax_output_is_checked_against_its_out_spec(no_tracer_leak_check):
         f(x)
 
 
-def test_a_plain_partition_spec_is_refused_with_a_hint(no_tracer_leak_check):
+def test_a_plain_partition_spec_works_as_a_spec(no_tracer_leak_check):
     from jax.sharding import PartitionSpec as P
 
     mesh, x, _ = _mesh_and_values()
     f = jax.jit(
-        jax.shard_map(lambda x: x, mesh=mesh, in_specs=P("i"), out_specs=P("i"))
+        jax.shard_map(
+            lambda x: hijax.mul(x, x), mesh=mesh, in_specs=P("i"), out_specs=P("i")
+        )
     )
-    with pytest.raises(TypeError, match="UnitfulArrayPspec"):
-        f(x)
+
+    out = f(x)
+
+    assert jax.typeof(out).units == ((meters, 2),)
+    assert jnp.array_equal(hijax.unwrap(out), hijax.unwrap(x) ** 2)
+
+
+def test_shard_map_infers_in_specs_from_a_unitful_arguments_sharding(
+    no_tracer_leak_check,
+):
+    from jax.sharding import AxisType, NamedSharding, PartitionSpec as P
+
+    from quax.examples.hijax import UnitfulArrayPspec
+
+    n = len(jax.devices())
+    mesh = jax.make_mesh((n,), ("i",), axis_types=(AxisType.Explicit,))
+    a = jax.device_put(jnp.arange(2.0 * n), NamedSharding(mesh, P("i")))
+    x = hijax.wrap(a, meters)
+
+    with jax.set_mesh(mesh):
+        out = jax.jit(
+            jax.shard_map(
+                lambda q: hijax.mul(q, q),
+                mesh=mesh,
+                out_specs=UnitfulArrayPspec(P("i")),
+            )
+        )(x)
+
+    assert jnp.array_equal(hijax.unwrap(out), a**2)
 
 
 def test_a_quaxified_value_meets_a_varying_plain_array(no_tracer_leak_check):

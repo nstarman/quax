@@ -87,9 +87,10 @@ From working through the known limitations below
 - `quax.examples.hijax`: `UnitfulArray` supports `+`, `-`, `*` and negation, so
   `jax.tree.map` arithmetic (and Optax's scaling transforms) work on it; and
   the type supports `jax.shard_map` under `jit` through the new
-  `UnitfulArrayPspec`, with `grad` inside and across the `shard_map` (a
-  replicated operand's cotangent is summed over the devices, like a plain
-  array's).
+  `UnitfulArrayPspec` (a plain `PartitionSpec` also works, and an omitted
+  `in_specs` is inferred from the argument's sharding), with `grad` inside and
+  across the `shard_map` (a replicated operand's cotangent is summed over the
+  devices, like a plain array's).
 
 ### hijax fixes and limits
 

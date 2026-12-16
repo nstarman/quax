@@ -38,6 +38,7 @@ import jax._src.core as jax_core
 import jax.numpy as jnp
 import numpy as np
 from jax._src.interpreters import ad
+from jax.sharding import PartitionSpec
 from jaxtyping import ArrayLike
 
 from quax.experimental.hijax import (
@@ -351,13 +352,17 @@ class UnitfulArrayTy(HiType):
         return UnitfulArrayTy(lo.shape, lo.dtype, self.units, lo)
 
     def shard(
-        self, mesh: Any, manual_axes: Any, check_vma: bool, spec: "UnitfulArrayPspec"
+        self,
+        mesh: Any,
+        manual_axes: Any,
+        check_vma: bool,
+        spec: "UnitfulArrayPspec | PartitionSpec",
     ) -> "UnitfulArrayTy":
         spec = _check_pspec(spec)
         return self._with_lo(self._lo.shard(mesh, manual_axes, check_vma, spec.spec))
 
     def unshard(
-        self, mesh: Any, check_vma: bool, spec: "UnitfulArrayPspec"
+        self, mesh: Any, check_vma: bool, spec: "UnitfulArrayPspec | PartitionSpec"
     ) -> "UnitfulArrayTy":
         spec = _check_pspec(spec)
         if check_vma:
@@ -1124,10 +1129,14 @@ def _is_jax(x: Any, /) -> bool:
 
 
 def _check_pspec(spec: Any, /) -> "UnitfulArrayPspec":
+    # A plain `PartitionSpec` is what JAX passes when `in_specs` is left out:
+    # it infers the spec from the argument's (plain) sharding.
+    if isinstance(spec, PartitionSpec):
+        return UnitfulArrayPspec(spec)
     if not isinstance(spec, UnitfulArrayPspec):
         msg = (
-            f"a unitful array's shard_map spec must be a UnitfulArrayPspec, got "
-            f"{spec!r}; wrap it: UnitfulArrayPspec({spec!r})."
+            f"a unitful array's shard_map spec must be a PartitionSpec or a "
+            f"UnitfulArrayPspec, got {spec!r}."
         )
         raise TypeError(msg)
     return spec
