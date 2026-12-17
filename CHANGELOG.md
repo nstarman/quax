@@ -92,6 +92,19 @@ From working through the known limitations below
   across the `shard_map` (a replicated operand's cotangent is summed over the
   devices, like a plain array's).
 
+From a second audit of the hijax support:
+
+- `lax.cond` inside `quaxify` rejects branches that return different hijax
+  types, and `lax.scan` and `lax.while_loop` reject a carry whose hijax type
+  changes. Both used to be accepted silently, and the result was labelled with
+  one branch's or the first iteration's type (metres for a value in square
+  metres, say). A hijax type is part of a leaf's type, not its pytree, so the
+  pytree checks did not see it.
+- The workaround for JAX's `checkpoint` bug now applies up to JAX 0.12.0, not
+  only below 0.12: the bug was fixed in 0.12.1, and `quaxify(jax.checkpoint(f))`
+  lost or mislabelled a hijax type on 0.12.0. CI also runs the hijax tests on
+  JAX 0.12.0.
+
 ### hijax fixes and limits
 
 From an audit of `quax.experimental.hijax` and `quax.examples.hijax` on JAX
@@ -117,7 +130,7 @@ From an audit of `quax.experimental.hijax` and `quax.examples.hijax` on JAX
   release.
 
 **Known limitations.** The full list, each reproduced on a real JAX, is in
-[docs/hijax-limits.md](docs/hijax-limits.md). In short:
+[docs/reference/hijax-limits.md](docs/reference/hijax-limits.md). In short:
 
 - `quax.experimental.hijax` needs JAX 0.10.2 or newer; 0.11.1 is the
   recommended minimum. Quax itself still supports JAX 0.7.2 and newer.
@@ -125,8 +138,8 @@ From an audit of `quax.experimental.hijax` and `quax.examples.hijax` on JAX
   ([jax#39701](https://github.com/jax-ml/jax/issues/39701)); build the hijax
   value inside the function instead.
 - Forward-only `checkpoint` (no `grad`) on a hijax argument drops the type on
-  JAX 0.10.1 to 0.11.1 (a JAX bug, fixed in 0.12); `quaxify(jax.checkpoint(f))`
-  works on every tested JAX for hijax inputs, but before 0.12 still loses a
+  JAX 0.10.1 to 0.12.0 (a JAX bug, fixed in 0.12.1); `quaxify(jax.checkpoint(f))`
+  works on every tested JAX for hijax inputs, but before 0.12.1 still loses a
   hijax value that the body makes itself.
 - `jax.vmap` of a checkpointed function fails on every tested JAX (a JAX bug,
   [jax#43350](https://github.com/jax-ml/jax/issues/43350));

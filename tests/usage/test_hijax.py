@@ -939,8 +939,8 @@ def test_a_types_hash_does_not_depend_on_how_the_dtype_was_spelled():
 
 
 @pytest.mark.skipif(
-    JAX_VERSION < Version("0.12.0"),
-    reason="before 0.12, jax.checkpoint itself drops a type its body makes",
+    JAX_VERSION < Version("0.12.1"),
+    reason="before 0.12.1, jax.checkpoint itself drops a type its body makes",
 )
 def test_checkpoint_keeps_a_hijax_value_the_body_makes(no_tracer_leak_check):
     from quax.examples.lora import LoraArray
@@ -1294,3 +1294,84 @@ def test_an_operand_jax_cannot_type_gets_its_own_reflected_method():
 
     assert q * Other() == "other"
     assert q + Other() == "other"
+
+
+# A hijax type lives in a leaf's aval, not in the pytree, so Quax's pytree
+# checks on `cond` branches and loop carries cannot see it change; and the
+# primitives' `bind`s do not type-check their jaxprs as `lax.cond`, `lax.scan`
+# and `lax.while_loop` do. Unchecked, the result was silently labelled with one
+# branch's or the first iteration's units.
+
+
+def _square(v):
+    return v * v
+
+
+def _double(v):
+    return v + v
+
+
+@pytest.mark.parametrize("jit", [False, True], ids=["eager", "jit"])
+@pytest.mark.parametrize("pred", [True, False])
+def test_cond_rejects_branches_of_different_hijax_types(
+    no_tracer_leak_check, length, jit, pred
+):
+    f = quax.quaxify(lambda p, a: jax.lax.cond(p, _square, _double, a))
+    f = jax.jit(f) if jit else f
+    with pytest.raises(TypeError, match="branches returned different hijax types"):
+        f(pred, length)
+
+
+def test_switch_rejects_branches_of_different_hijax_types(no_tracer_leak_check, length):
+    f = quax.quaxify(lambda i, a: jax.lax.switch(i, [_double, _double, _square], a))
+    with pytest.raises(TypeError, match=r"m\^2\} in branch 2"):
+        f(0, length)
+
+
+@pytest.mark.parametrize("jit", [False, True], ids=["eager", "jit"])
+def test_cond_with_branches_of_one_hijax_type(no_tracer_leak_check, length, jit):
+    f = quax.quaxify(lambda p, a: jax.lax.cond(p, _double, lambda v: v, a))
+    f = jax.jit(f) if jit else f
+    out = f(True, length)
+    assert out.units == METERS
+    assert jnp.allclose(out.array, 2 * length.array)
+
+
+@pytest.mark.parametrize("jit", [False, True], ids=["eager", "jit"])
+@pytest.mark.parametrize("n", [1, 2])
+def test_scan_rejects_a_carry_that_changes_hijax_type(
+    no_tracer_leak_check, length, jit, n
+):
+    f = quax.quaxify(
+        lambda a: jax.lax.scan(lambda c, _: (_square(c), None), a, None, length=n)[0]
+    )
+    f = jax.jit(f) if jit else f
+    with pytest.raises(TypeError, match="`lax.scan` carry changed its hijax type"):
+        f(length)
+
+
+@pytest.mark.parametrize("jit", [False, True], ids=["eager", "jit"])
+def test_while_rejects_a_carry_that_changes_hijax_type(
+    no_tracer_leak_check, length, jit
+):
+    def f(a):
+        return jax.lax.while_loop(
+            lambda c: c[0] < 2, lambda c: (c[0] + 1, _square(c[1])), (0, a)
+        )[1]
+
+    f = quax.quaxify(f)
+    f = jax.jit(f) if jit else f
+    with pytest.raises(
+        TypeError, match="`lax.while_loop` carry changed its hijax type"
+    ):
+        f(length)
+
+
+def test_a_rejected_carry_is_not_cached(no_tracer_leak_check, length):
+    """The error must recur: a cached body would let the second call through."""
+    f = quax.quaxify(
+        lambda a: jax.lax.scan(lambda c, _: (_square(c), None), a, None, length=2)[0]
+    )
+    for _ in range(2):
+        with pytest.raises(TypeError, match="carry changed its hijax type"):
+            f(length)

@@ -17,7 +17,7 @@ from ._compat import (
     ClosedJaxpr,
     hi_aval,
     is_early_inline,
-    JAX_GE_0_12_0,
+    JAX_GE_0_12_1,
     jit_p,
     scan_bind_params,
     typeof,
@@ -143,6 +143,56 @@ _COND_BRANCHES_DISAGREE: Final = (
 )
 
 
+_HI_CARRY_TYPE_CHANGED: Final = (
+    "`{primitive}` carry changed its hijax type: leaf {i} was given as {before} "
+    "and returned as {after}. A carry must keep its hijax types every "
+    f"iteration, as it keeps its pytree -- see {_SHARP_BITS_URL}"
+)
+
+_COND_HI_TYPES_DISAGREE: Final = (
+    "`lax.cond` branches returned different hijax types: output {i} is {before} "
+    "in branch 0 and {after} in branch {j}. Every branch must agree on its "
+    f"outputs' hijax types, as on their pytrees -- see {_SHARP_BITS_URL}"
+)
+
+
+def _hi_type_mismatch(before: Any, after: Any, /) -> "tuple[int, Any, Any] | None":
+    """The first hijax leaf whose type differs between two flat lists of avals.
+
+    A hijax type is held in a leaf's aval, so a pytree comparison, which is all
+    `_check_carry_stable` and `cond_quax` do otherwise, cannot see it change. And
+    the `bind`s of `cond_p`, `scan_p` and `while_p` do not run the type checks
+    that `lax.cond`, `lax.scan` and `lax.while_loop` do, so an unchecked change
+    would be silently relabelled with the first type.
+
+    Only a leaf that is hi on both sides is compared. Plain leaves are left to
+    JAX: their types are fixed by the outer program's avals. And a leaf that is
+    plain on one side and hi on the other is how autodiff's plain zero
+    accumulators meet hi cotangents (a `scan` under `grad` inside `quaxify`), so
+    it stays allowed, as it was.
+    """
+    for i, (b, a) in enumerate(zip(before, after, strict=True)):
+        hi = getattr(b, "is_high", False) and getattr(a, "is_high", False)
+        if hi and b != a:
+            return i, b, a
+    return None
+
+
+def _check_carry_hi_types(
+    jaxpr: Any, nconsts: int, ncarry: int, primitive: str
+) -> None:
+    """Reject a loop body whose carry leaves change their hijax type."""
+    carry_in = jaxpr.in_avals[nconsts : nconsts + ncarry]
+    bad = _hi_type_mismatch(carry_in, jaxpr.out_avals[:ncarry])
+    if bad is not None:
+        i, before, after = bad
+        raise TypeError(
+            _HI_CARRY_TYPE_CHANGED.format(
+                primitive=primitive, i=i, before=before, after=after
+            )
+        )
+
+
 def _check_carry_stable(before: Any, after: Any, primitive: str) -> None:
     """Reject a loop body that changes a carried `Value`'s metadata.
 
@@ -215,6 +265,9 @@ def while_quax(
             raise TypeError(msg)
         if len(jtu.tree_leaves(vals)) != len(init_val_leaves):
             raise TypeError(_CARRY_LEAF_COUNT_CHANGED)
+        _check_carry_hi_types(
+            quax_body_jaxpr, len(body_leaves), len(init_val_leaves), "lax.while_loop"
+        )
         # The condition sees the settled carry too.
         quax_cond_fn = quaxify(jexc.jaxpr_as_fun(cond_jaxpr))
         quax_cond_jaxpr = jax.make_jaxpr(quax_cond_fn)(*cond_consts, *vals)
@@ -287,6 +340,14 @@ def cond_quax(
         quax_branches = tuple(_make_quax_branch(j, materialise=True) for j in branches)
         if any(t != out_trees[0] for t in out_trees[1:]):
             raise TypeError(_COND_BRANCHES_DISAGREE)
+
+    for j, branch in enumerate(quax_branches[1:], start=1):
+        bad = _hi_type_mismatch(quax_branches[0].out_avals, branch.out_avals)
+        if bad is not None:
+            i, before, after = bad
+            raise TypeError(
+                _COND_HI_TYPES_DISAGREE.format(i=i, before=before, after=after, j=j)
+            )
 
     kwargs = {"linear": linear} if linear is not _sentinel else {}
     if branches_platforms is not _sentinel:
@@ -377,6 +438,7 @@ def scan_quax(*args: ArrayValue | ArrayLike, jaxpr, **kwargs: Any) -> Any:
             return out
 
         quax_jaxpr, out_shape = jax.make_jaxpr(quax_fn, return_shape=True)(*trace_in)
+        _check_carry_hi_types(quax_jaxpr, nc, nv, "lax.scan")
         out_tree = jtu.tree_structure(out_shape)
         entry = (
             weakref.ref(jaxpr, _make_cache_finalizer(_scan_quax_cache, key)),
@@ -444,13 +506,13 @@ def remat_quax(
     set) is passed through unchanged. A per-argument `prevent_cse` is repeated
     for each array of an argument that is a `quax.Value`.
 
-    Before JAX 0.12, `jax.checkpoint` evaluated without `grad` drops a hijax
+    Before JAX 0.12.1, `jax.checkpoint` evaluated without `grad` drops a hijax
     type (a JAX bug), so there a body with a hijax leaf is inlined instead:
     correct, but not rematerialised.
     """
     leaves, treedef = jtu.tree_flatten(args)  # remove all Values
 
-    if not JAX_GE_0_12_0 and any(hi_aval(x) is not None for x in leaves):
+    if not JAX_GE_0_12_1 and any(hi_aval(x) is not None for x in leaves):
         fn = jexc.jaxpr_as_fun(ClosedJaxpr(jaxpr, ()))
         return _Quaxify(fn, True, dynamic=False)(*args)
 
