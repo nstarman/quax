@@ -1267,6 +1267,21 @@ def test_a_unitful_array_built_directly_is_not_weak(no_tracer_leak_check):
     assert f(q).dtype == jax.jit(f)(q).dtype == jax.typeof(q).dtype
 
 
+@pytest.mark.parametrize("x64", [False, True])
+@pytest.mark.parametrize("dtype", [jnp.float16, jnp.float32, jnp.int8, jnp.uint8])
+@pytest.mark.parametrize("scalar", [1j, 0.5, 2])
+def test_a_python_scalar_promotes_as_jnp_does(x64, dtype, scalar, no_tracer_leak_check):
+    """float32 times `1j` is complex64 in `jnp`, even with x64 enabled."""
+    with jax.enable_x64(x64):
+        q = hijax.wrap(jnp.ones(2, dtype), ())
+        expected = (jnp.ones(2, dtype) * scalar).dtype
+
+        for f in (lambda z: z * scalar, lambda z: scalar * z):
+            for out in (f(q), jax.jit(f)(q)):
+                assert jax.typeof(out).dtype == expected
+                assert hijax.unwrap(out).dtype == expected
+
+
 def test_an_operand_jax_cannot_type_gets_its_own_reflected_method():
     class Other:
         def __rmul__(self, q):

@@ -29,6 +29,7 @@ __all__ = (
 )
 
 import builtins
+import functools
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any, TypeAlias
@@ -572,31 +573,35 @@ def _join_varying(lo: Any, other: Any, /) -> Any:
     return lo.update(manual_axis_type=mat)
 
 
-def _kind(dtype: Any, /) -> int:
-    """bool < integer < floating < complex: JAX's categories for weak types."""
-    for i, kind in enumerate((jnp.bool_, jnp.integer, jnp.floating)):
-        if jnp.issubdtype(dtype, kind):
-            return i
-    return 3
-
-
 def _promote(x_aval: Any, y_aval: Any, /) -> Any:
     """The dtype `x op y` computes, weak types included.
 
-    `0.1 * q` traces `0.1` as a weakly typed float32, and `jnp` lets a weak
-    operand adopt its partner's dtype when it is of the same kind or a lower
-    one, so `expand` computes in float16 for a float16 `q`. The declared type
-    has to agree, so this follows the same rule rather than `promote_types`. A
-    unitful operand is never weak.
+    `0.1 * q` traces `0.1` as a weakly typed float, and `jnp` lets a weak
+    operand adopt its partner's dtype, or the partner's precision in a higher
+    kind (float32 times `1j` is complex64 even under x64). `expand` computes
+    with `jnp`, so the declared type asks `jnp` too. A unitful operand is never
+    weak.
     """
-    x_weak = getattr(x_aval, "weak_type", False)
-    y_weak = getattr(y_aval, "weak_type", False)
-    if x_weak == y_weak:
-        return jnp.promote_types(x_aval.dtype, y_aval.dtype)
-    weak, strong = (x_aval, y_aval) if x_weak else (y_aval, x_aval)
-    if _kind(weak.dtype) <= _kind(strong.dtype):
-        return strong.dtype
-    return weak.dtype
+    return _promote_dtypes(
+        np.dtype(x_aval.dtype),
+        bool(getattr(x_aval, "weak_type", False)),
+        np.dtype(y_aval.dtype),
+        bool(getattr(y_aval, "weak_type", False)),
+        bool(jax.config.jax_enable_x64),  # the answer depends on it
+    )
+
+
+@functools.cache
+def _promote_dtypes(
+    x_dtype: Any, x_weak: bool, y_dtype: Any, y_weak: bool, x64: bool
+) -> Any:
+    def operand(dtype: Any, weak: bool) -> jax.ShapeDtypeStruct:
+        return jax.ShapeDtypeStruct((), dtype, weak_type=weak)
+
+    out = jax.eval_shape(
+        jnp.multiply, operand(x_dtype, x_weak), operand(y_dtype, y_weak)
+    )
+    return out.dtype
 
 
 def _unitful_ty(
