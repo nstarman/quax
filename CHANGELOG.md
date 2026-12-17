@@ -92,7 +92,8 @@ From working through the known limitations below
   across the `shard_map` (a replicated operand's cotangent is summed over the
   devices, like a plain array's).
 
-From a second audit of the hijax support:
+From a second audit of the hijax support
+([#320](https://github.com/nstarman/quax/pull/320)):
 
 - `lax.cond` inside `quaxify` rejects branches that return different hijax
   types, and `lax.scan` and `lax.while_loop` reject a carry whose hijax type
