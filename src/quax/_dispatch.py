@@ -132,7 +132,12 @@ def _bind_dense_directly(primitive: jexc.Primitive, *own: Any) -> None:
     the fast path would skip it.
     """
     rules = _rules.get(primitive)
-    methods = [] if rules is None else rules.methods
+    try:
+        # Reading `methods` makes plum resolve pending registrations, which
+        # fails for a forward reference not defined yet: then leave it off.
+        methods = [] if rules is None else rules.methods
+    except Exception:  # noqa: BLE001
+        return
     if all(m.implementation in own for m in methods):
         _bind_when_dense.add(primitive)
 

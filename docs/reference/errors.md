@@ -31,6 +31,14 @@ Messages are quoted from the source of `quax` and `quax.experimental.hijax`.
     its `in_specs` or `out_specs` entry in `jax.shard_map`.
     **Fix.** Pass `P(...)` or `UnitfulArrayPspec(P(...))`.
 
+`` shard_map spec <spec> is too long for a unitful array of rank <n>, … `` / `` shard_map spec <spec> names <axes>, which the mesh does not have. ``
+:   **When.** A `quax.examples.hijax` unitful array's `in_specs` or `out_specs`
+    entry has more entries than the array (or the `shard_map` output) has
+    axes, or names an axis the mesh does not have.
+    **Cause.** JAX checks these for a plain `PartitionSpec` only, so the
+    example type checks its own specs.
+    **Fix.** Give the spec one entry per axis at most, naming only mesh axes.
+
 `` `lax.while_loop` carry changed its number of arrays inside the body, so it cannot be bound against the initial carry. ``
 :   **When.** After the carry structure settles, it flattens to a different number
     of arrays than the initial carry.

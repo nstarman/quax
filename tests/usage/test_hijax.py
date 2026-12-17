@@ -680,6 +680,34 @@ def test_shard_map_infers_in_specs_from_a_unitful_arguments_sharding(
     assert jnp.array_equal(hijax.unwrap(out), a**2)
 
 
+@pytest.mark.parametrize(
+    ("in_spec", "out_spec", "match"),
+    [
+        (("i",), ("i",), "too long"),  # the output is a scalar
+        (("i", None), (), "too long"),
+        (("j",), (), "does not have"),
+    ],
+)
+def test_a_bad_unitful_spec_is_refused(in_spec, out_spec, match, no_tracer_leak_check):
+    """JAX checks a spec's rank and axis names for a plain `PartitionSpec` only."""
+    from jax.sharding import PartitionSpec as P
+
+    from quax.examples.hijax import UnitfulArrayPspec
+
+    mesh, x, _ = _mesh_and_values()
+    f = jax.jit(
+        jax.shard_map(
+            lambda q: hijax.sum(hijax.mul(q, q), (0,)) if out_spec == ("i",) else q,
+            mesh=mesh,
+            in_specs=UnitfulArrayPspec(P(*in_spec)),
+            out_specs=UnitfulArrayPspec(P(*out_spec)),
+        )
+    )
+
+    with pytest.raises(ValueError, match=match):
+        f(x)
+
+
 def test_a_quaxified_value_meets_a_varying_plain_array(no_tracer_leak_check):
     """`jnp` casts the replicated `Unitful` to varying with `pvary`."""
     from jax.sharding import NamedSharding, PartitionSpec as P

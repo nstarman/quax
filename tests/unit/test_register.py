@@ -551,3 +551,18 @@ def test_quaxs_own_rules_do_not_put_back_a_primitive_a_user_has_a_rule_for():
     quax.register(other)(quaxs_own)
     _bind_dense_directly(other, quaxs_own)
     assert other in _bind_when_dense
+
+
+def test_a_forward_reference_rule_keeps_a_primitive_off_the_fast_path():
+    """Checking the rules must not resolve a forward reference not defined yet."""
+    from quax._dispatch import _bind_dense_directly, _bind_when_dense
+
+    prim = jexc.Primitive("dense_fast_path_probe_4")
+
+    @quax.register(prim)
+    def _(x: "_NotDefinedYet") -> Any:  # type: ignore[name-defined]  # noqa: F821  # pragma: no cover
+        return x
+
+    _bind_dense_directly(prim)  # does not raise
+
+    assert prim not in _bind_when_dense

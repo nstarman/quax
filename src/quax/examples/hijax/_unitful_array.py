@@ -366,13 +366,13 @@ class UnitfulArrayTy(HiType):
         check_vma: bool,
         spec: "UnitfulArrayPspec | PartitionSpec",
     ) -> "UnitfulArrayTy":
-        spec = _check_pspec(spec)
+        spec = _check_pspec(spec, self, mesh)
         return self._with_lo(self._lo.shard(mesh, manual_axes, check_vma, spec.spec))
 
     def unshard(
         self, mesh: Any, check_vma: bool, spec: "UnitfulArrayPspec | PartitionSpec"
     ) -> "UnitfulArrayTy":
-        spec = _check_pspec(spec)
+        spec = _check_pspec(spec, self, mesh)
         if check_vma:
             # JAX checks the replication `out_specs` promise for a plain
             # `PartitionSpec` only, so a hijax output's has to be checked here.
@@ -1198,17 +1198,33 @@ def _is_jax(x: Any, /) -> bool:
     return True
 
 
-def _check_pspec(spec: Any, /) -> "UnitfulArrayPspec":
+def _check_pspec(spec: Any, aval: Any, mesh: Any, /) -> "UnitfulArrayPspec":
+    """`spec` as a `UnitfulArrayPspec`, checked against `aval` and `mesh`.
+
+    JAX checks a spec's rank and axis names for a plain `PartitionSpec` only.
+    """
     # A plain `PartitionSpec` is what JAX passes when `in_specs` is left out:
     # it infers the spec from the argument's (plain) sharding.
     if isinstance(spec, PartitionSpec):
-        return UnitfulArrayPspec(spec)
+        spec = UnitfulArrayPspec(spec)
     if not isinstance(spec, UnitfulArrayPspec):
         msg = (
             f"a unitful array's shard_map spec must be a PartitionSpec or a "
             f"UnitfulArrayPspec, got {spec!r}."
         )
         raise TypeError(msg)
+    if len(spec.spec) > len(aval.shape):
+        msg = (
+            f"shard_map spec {spec} is too long for a unitful array of rank "
+            f"{len(aval.shape)}, {aval.str_short()}."
+        )
+        raise ValueError(msg)
+    known = set(getattr(mesh, "axis_names", ()))
+    named = {n for e in spec.spec if e is not None for n in _names(e)}
+    if known and (unknown := named - known):
+        axes = ", ".join(sorted(map(str, unknown)))
+        msg = f"shard_map spec {spec} names {axes}, which the mesh does not have."
+        raise ValueError(msg)
     return spec
 
 
