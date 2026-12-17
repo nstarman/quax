@@ -7,6 +7,9 @@ one question.
 If you have a task to finish, the [how-to guides](../how-to/index.md) are
 quicker.
 
+The terms these pages use are defined in the
+[glossary](../reference/glossary.md).
+
 ## How Quax works
 
 1. [How quaxify works](how-quaxify-works.md). Dispatch on primitives, the

@@ -117,8 +117,9 @@ Messages are quoted from the source of `quax` and `quax.experimental.hijax`.
     `lambda x, y, **kw: fn(x, y)`.
 
 `Primals and tangents had the same class, but different flattened results.`
-:   **When.** A `jax.custom_jvp` function is differentiated with a `quax.Value`
-    as input, and its JVP rule returns a primal and a tangent of the same
+:   **When.** A `jax.custom_jvp` function is called with a `quax.Value` under
+    `quaxify`, the quaxified function is differentiated from outside
+    (`jax.jvp` or `jax.grad` of it), and the JVP rule returns a primal and a tangent of the same
     `quax.Value` class that flatten to different pytrees: for example a
     `Unitful` primal in metres with a tangent in square metres, since the units
     are a static field.
@@ -196,10 +197,11 @@ Not raised by Quax, but seen under `quaxify`.
     **Fix.** See [How to resolve an ambiguous rule](../how-to/resolve-an-ambiguous-rule.md).
 
 `Error interpreting argument to <primitive> as a JAX value. The problematic value is of type <type> …`
-:   **When.** A `quax.Value` reaches a JAX function without having crossed a
-    `quaxify` boundary, for example one built inside the quaxified function.
-    **Cause.** Only values passed in as arguments to the quaxified function are
-    traced by Quax. One created inside is a plain Python object to JAX.
+:   **When.** A `quax.Value` that did not cross the
+    [`quaxify` boundary](glossary.md), for example one built inside the
+    quaxified function, is passed to a `jax.lax` function. A `jnp` function or
+    a Python operator raises a different `TypeError` for the same mistake
+    (`sin requires ndarray or scalar arguments`, `unsupported operand type(s)`).
     **Fix.** Create the value outside and pass it in as an argument.
 
 `UnexpectedTracerError`

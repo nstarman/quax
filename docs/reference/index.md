@@ -27,4 +27,3 @@ for why it behaves as it does, see the [explanation](../explanation/index.md).
 
 - [Glossary](glossary.md): Value, rule, primitive, materialise, the `quaxify`
   boundary and the rest, each linked to the page that covers it.
-
