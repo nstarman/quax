@@ -1,17 +1,20 @@
 """`quax.register(..., unwrap=...)`: unwrapped rules and their params."""
 
+import functools
 import warnings
-from typing import Any
+from typing import Annotated, Any
 
 import equinox as eqx
 import jax
 import jax.extend.core as jexc
 import jax.numpy as jnp
 import pytest
+from jax._src.ad_checkpoint import remat_p
 from jaxtyping import ArrayLike
 
 import quax
 from quax._compat import typeof
+from quax._dispatch import _bind_dense_directly, _bind_when_dense
 
 
 class Boxed(quax.ArrayValue):
@@ -96,8 +99,6 @@ def test_unwrap_needs_the_hooks():
 
 
 def test_partials_and_callable_objects_can_be_unwrapped():
-    import functools
-
     def scaled(x, *, k):
         return x * k
 
@@ -156,8 +157,6 @@ def test_an_unnamed_param_with_a_value_is_an_error():
 
 
 def test_generated_unwrap_rules_are_named_after_the_primitive():
-    import functools
-
     primitive = _fresh("test_named_prim")
     quax.register(primitive, unwrap=_Unwrapping)(
         functools.partial(lambda x, *, k: x, k=2)
@@ -460,8 +459,6 @@ def test_two_definitions_under_one_name_warn():
 
 @pytest.mark.filterwarnings("ignore:Could not resolve the type hint")
 def test_a_rule_with_an_unhashable_annotation_registers():
-    from typing import Annotated
-
     primitive = _fresh("test_unhashable")
 
     def annotated_boxed(x: Annotated[Boxed, {"a": 1}]) -> Any:
@@ -510,8 +507,6 @@ def test_two_cells_defining_one_name_warn():
 
 def test_registering_a_rule_takes_a_primitive_off_the_dense_fast_path():
     """A user's rule may match plain operands, so it must be dispatched to."""
-    from quax._dispatch import _bind_when_dense
-
     prim = jexc.Primitive("dense_fast_path_probe")
     _bind_when_dense.add(prim)
 
@@ -523,17 +518,11 @@ def test_registering_a_rule_takes_a_primitive_off_the_dense_fast_path():
 
 
 def test_quaxs_own_rules_keep_their_primitives_on_the_dense_fast_path():
-    from jax._src.ad_checkpoint import remat_p
-
-    from quax._dispatch import _bind_when_dense
-
     assert remat_p in _bind_when_dense
 
 
 def test_quaxs_own_rules_do_not_put_back_a_primitive_a_user_has_a_rule_for():
     """Quax adds a primitive to the fast path only when its rules are the only ones."""
-    from quax._dispatch import _bind_dense_directly, _bind_when_dense
-
     prim = jexc.Primitive("dense_fast_path_probe_2")
 
     @quax.register(prim)
@@ -555,8 +544,6 @@ def test_quaxs_own_rules_do_not_put_back_a_primitive_a_user_has_a_rule_for():
 
 def test_a_forward_reference_rule_keeps_a_primitive_off_the_fast_path():
     """Checking the rules must not resolve a forward reference not defined yet."""
-    from quax._dispatch import _bind_dense_directly, _bind_when_dense
-
     prim = jexc.Primitive("dense_fast_path_probe_4")
 
     @quax.register(prim)

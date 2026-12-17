@@ -6,10 +6,13 @@ combinations get a rule, which primitive parameters are forwarded, and what
 happens to a result that is not a hijax value.
 """
 
+import subprocess
+import sys
 from typing import Any
 
 import equinox as eqx
 import jax
+import jax.extend.core as jexc
 import jax.lax as lax
 import jax.numpy as jnp
 import pytest
@@ -24,6 +27,7 @@ pytest.importorskip(
 )
 
 import quax.examples.hijax._unitful_array as hi  # noqa: E402
+from quax.examples.hijax import Unitful
 from quax.examples.unitful import meters  # noqa: E402
 from quax.experimental.hijax import HiValue  # noqa: E402
 
@@ -125,8 +129,6 @@ def test_generated_rules_are_named_after_the_primitive_and_class():
 
 
 def test_a_multiple_results_primitive_wraps_each_result():
-    import jax.extend.core as jexc
-
     primitive = jexc.Primitive("test_multi")
     primitive.multiple_results = True
     quax.register(primitive, unwrap=Tagged)(lambda q: [q, q])
@@ -188,8 +190,6 @@ def test_a_result_keeps_the_other_fields_of_its_operand():
 
 
 def test_the_example_registers_reduce_sum_on_unitful():
-    from quax.examples.hijax import Unitful
-
     types = {
         tuple(m.signature.types)
         for m in quax._dispatch._rules[lax.reduce_sum_p].methods
@@ -202,8 +202,5 @@ def test_the_example_registers_reduce_sum_on_unitful():
 
 def test_reloading_the_example_does_not_raise():
     """In a subprocess, so the reloaded classes do not leak into other tests."""
-    import subprocess
-    import sys
-
     code = "import importlib, quax.examples.hijax._core as core; importlib.reload(core)"
     subprocess.run([sys.executable, "-c", code], check=True)

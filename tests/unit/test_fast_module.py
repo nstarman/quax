@@ -6,9 +6,13 @@ invariants, static fields, pytree flatten/unflatten, and abstract-instantiation
 errors. It must also degrade gracefully when its fast path is unavailable.
 """
 
+import subprocess
+import sys
+import textwrap
 import typing
 
 import equinox as eqx
+import equinox._module._module as eqxmod
 import jax
 import jax.numpy as jnp
 import jax.tree_util as jtu
@@ -16,7 +20,8 @@ import pytest
 
 import quax
 from quax._compat import typeof
-from quax._module import _FastModuleMeta, _FASTPATH_AVAILABLE
+from quax._module import _fast_specs, _FastModuleMeta, _FASTPATH_AVAILABLE
+from quax._values import _DenseArrayValue
 
 
 def test_value_uses_fast_metaclass():
@@ -55,8 +60,6 @@ def test_fast_path_available():
 def test_fast_path_actually_bypasses_equinox_slow_call(monkeypatch):
     """Stronger canary: fast construction must not go through equinox's slow
     `_ModuleMeta.__call__`, even if the guarded import happens to still succeed."""
-    import equinox._module._module as eqxmod
-
     seen: list[str] = []
     original = eqxmod._ModuleMeta.__call__
 
@@ -76,10 +79,6 @@ def test_degradation_is_not_silent():
     Runs in a subprocess so simulating a broken equinox (by removing an internal
     before quax imports) cannot corrupt this test session's module state.
     """
-    import subprocess
-    import sys
-    import textwrap
-
     # Make ONLY quax's `from equinox._module._module import ... is_abstract_module`
     # fail, by returning a shim missing that name — while leaving the real equinox
     # module (which its own code depends on) intact. This mirrors a future equinox
@@ -333,8 +332,6 @@ def test_quaxify_roundtrip_through_fast_type():
 
 def test_fast_spec_precomputed():
     """Qualifying Values register a spec (keyed off the class, not stored on it)."""
-    from quax._module import _fast_specs
-
     assert _WithConverter in _fast_specs
     assert _Checked in _fast_specs
     # Converter recorded for application; check_init recorded for enforcement.
@@ -347,7 +344,5 @@ def test_fast_spec_precomputed():
 def test_dense_array_value_is_final_at_runtime():
     """`_DenseArrayValue` must not be subclassable: the trace hot paths use
     ``type(x) is _DenseArrayValue``, which a subclass would silently break."""
-    from quax._values import _DenseArrayValue
-
     with pytest.raises(TypeError, match="must not be subclassed"):
         type("_Sub", (_DenseArrayValue,), {})

@@ -28,6 +28,7 @@ from equinox.internal._loop.common import maybe_set_p, select_if_vmap_p
 from jaxtyping import ArrayLike
 
 import quax
+from quax import _trace
 from quax.examples.unitful import meters, Unitful
 
 
@@ -149,8 +150,6 @@ def test_diffrax_step_propagates_units():
 
 def test_diffrax_step_exercises_custom_vjp():
     """The integration really does route through `process_custom_vjp_call`."""
-    from quax import _trace
-
     calls = 0
     original = _trace._QuaxTrace.process_custom_vjp_call
 

@@ -24,7 +24,7 @@ pytest.importorskip(
     exc_type=ImportError,
 )
 
-from quax.examples.hijax import UnitfulArray, unwrap, wrap  # noqa: E402
+from quax.examples.hijax import mul, UnitfulArray, UnitfulArrayTy, unwrap, wrap  # noqa: E402
 from quax.examples.unitful import meters, Unitful  # noqa: E402
 
 
@@ -101,7 +101,6 @@ def test_hi_primitive_under_a_quax_trace_dispatches_on_quax_rules():
     dispatch on Quax's rules -- here, on `quax.examples.unitful`'s `mul_p` rule,
     which is what multiplies the units.
     """
-    from quax.examples.hijax import mul
 
     def f(value):
         return unwrap(mul(wrap(value, meters), wrap(value, meters)))
@@ -123,7 +122,6 @@ def test_an_array_value_aval_must_stay_a_shaped_array():
     `ShapedArray` built *from* its leaf's hijax type instead. If JAX ever makes
     this work, that reason is gone and this test is the place it will show.
     """
-    from quax.examples.hijax import UnitfulArrayTy
 
     class HiAval(quax.ArrayValue):
         array: jax.Array
