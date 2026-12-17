@@ -56,6 +56,7 @@ nav = [
     "reference/api/hijax.md",
     "reference/errors.md",
     "reference/hijax-limits.md",
+    "reference/glossary.md",
   ] },
   { "Explanation" = [
     { "Overview" = "explanation/index.md" },
