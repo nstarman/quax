@@ -18,6 +18,8 @@ from typing import Any
 
 import jax
 import jax.lax as lax
+from jax._src import core as jax_core
+from jax._src.ad_util import add_jaxvals_p
 
 import quax
 from quax.experimental.hijax import HiValue
@@ -110,12 +112,33 @@ none of this, because `vmap` then sees plain arrays.
 quax.register(lax.mul_p, unwrap=Unitful)(hi.mul)
 quax.register(lax.add_p, unwrap=Unitful)(hi.add)
 quax.register(lax.integer_pow_p, unwrap=Unitful)(lambda q, *, y, **kw: hi.int_pow(q, y))
-# `**kw` absorbs the sharding params, which do not affect units.
+# `**kw` absorbs the params that do not affect units.
 quax.register(lax.reduce_sum_p, unwrap=Unitful)(
     lambda q, *, axes, **kw: hi.sum(q, axes)
 )
+
+
+# Autodiff sums cotangents with `add_any`. One that JAX started as plain zeros
+# (a `scan` accumulator, say) is added in the other one's units: the generic
+# `HiValue` rule would add it as a dimensionless array, a unit error. Two
+# cotangents summed here are for one primal, so in a program whose units are
+# consistent they have the same units; a plain one is taken to have them.
+def _add_cotangents(x: Any, y: Any, /) -> Any:
+    if not isinstance(x, UnitfulArray):
+        x = hi.wrap(x, jax.typeof(y).units)
+    elif not isinstance(y, UnitfulArray):
+        y = hi.wrap(y, jax.typeof(x).units)
+    return hi.add(x, y)
+
+
+quax.register(add_jaxvals_p, unwrap=Unitful)(_add_cotangents)
+# `jnp` inserts `pvary` to make a replicated operand vary over the same
+# `shard_map` axes as the other operand.
+quax.register(jax_core.pvary_p, unwrap=Unitful)(
+    lambda q, *, axes: hi.pcast_varying(q, frozenset(axes))
+)
 quax.register(lax.broadcast_in_dim_p, unwrap=Unitful)(
-    lambda q, *, shape, broadcast_dimensions, **kw: hi.broadcast_in_dim(
-        q, shape, broadcast_dimensions
+    lambda q, *, shape, broadcast_dimensions, sharding=None, **kw: hi.broadcast_in_dim(
+        q, shape, broadcast_dimensions, sharding
     )
 )

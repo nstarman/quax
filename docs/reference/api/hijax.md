@@ -38,8 +38,9 @@ operation is an error rather than a silent loss of units.
 | `jax.vmap` | Requires [`MAPPED`][quax.examples.hijax.MAPPED] as the `in_axes`/`out_axes` entry, and `axis_size` when no plain-array argument is mapped. A per-example scalar combined with a per-example array is broadcast for you |
 | `jax.lax.scan` | Works with a `Unitful` carry, eagerly, under `jit` and under `grad`; no spec needed. Scanning over `Unitful` `xs` needs `length=`. `jax.vmap` of a scan over a `Unitful` carry fails: use `quaxify(vmap(...))` |
 | `jax.jacfwd`, `jax.jacrev`, `jax.hessian` | Not supported on a `Unitful` argument; see the [workaround](../hijax-limits.md#transformations) |
-| `jax.checkpoint`, `jax.linearize` | Supported; see [limits](../hijax-limits.md) for the JAX versions with caveats |
-| `jax.shard_map`, `jax.device_put` | Not supported: `UnitfulArrayTy` implements no `shard`, `unshard` or `nospec`. The error is an opaque `AttributeError` on JAX 0.10.2 |
+| `jax.checkpoint`, `jax.linearize` | Supported, inside or outside `quaxify`; see [limits](../hijax-limits.md) for the JAX versions with caveats |
+| `jax.shard_map` | Supported under `jax.jit`, with a [`UnitfulArrayPspec`][quax.examples.hijax.UnitfulArrayPspec] or a plain `PartitionSpec` as the `in_specs`/`out_specs` entry. Shard the array before wrapping it: JAX does not check a hijax argument against its spec |
+| `jax.device_put` | Not supported by JAX for any hijax value. Put the array on its devices before wrapping it |
 
 ## Limitations
 
@@ -98,6 +99,11 @@ for the two rules that govern using them in traced code.
         filters:
             - "!^_"
 
+::: quax.examples.hijax.UnitfulArrayPspec
+    options:
+        filters:
+            - "!^_"
+
 `Units` is the canonical representation of physical units used throughout this
 module: a tuple of `(Dimension, exponent)` pairs, sorted by dimension name, with
 zero exponents dropped. It is a tuple rather than the `dict` that
@@ -114,6 +120,8 @@ zero exponents dropped. It is a tuple rather than the `dict` that
 ::: quax.examples.hijax.add
 
 ::: quax.examples.hijax.mul
+
+::: quax.examples.hijax.sub
 
 ::: quax.examples.hijax.int_pow
 
