@@ -262,10 +262,6 @@ def _rewrap(cls: type[HiValue], args: tuple[Any, ...], leaf: Any, /) -> HiValue:
 # ---------------------------------------------------------------------------
 
 
-# Two plain cotangents are summed as JAX would; only a `HiValue` needs a rule.
-_bind_when_dense.add(add_jaxvals_p)
-
-
 @register(add_jaxvals_p)
 def add_any_hivalue_hivalue(x: HiValue, y: HiValue, /) -> Any:
     """Accumulate two cotangents, with the hi type's own `vspace_add`.
@@ -303,3 +299,7 @@ def add_any_hivalue_array(x: HiValue, y: ArrayLike, /) -> Any:
 def add_any_array_hivalue(x: ArrayLike, y: HiValue, /) -> Any:
     """`add_any_hivalue_array` with the operands the other way round."""
     return quaxify(jax.lax.add)(x, y)  # pyright: ignore[reportArgumentType]
+
+
+# Two plain cotangents are summed as JAX would; only a `HiValue` needs a rule.
+_bind_when_dense.add(add_jaxvals_p)

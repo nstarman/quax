@@ -429,9 +429,6 @@ def _remat_key_type(x: Any, /) -> Any:
     return (aval, tuple(aval.lo_ty()))
 
 
-_bind_when_dense.add(remat_p)
-
-
 @register(remat_p)
 def remat_quax(
     *args: Any,  # a concrete hijax value is neither an `ArrayLike` nor a Value
@@ -492,3 +489,7 @@ def remat_quax(
         *consts, *leaves, jaxpr=quax_jaxpr, prevent_cse=prevent_cse, **params
     )
     return jtu.tree_unflatten(out_tree, out_flat)
+
+
+# Its all-dense case binds `remat_p` as is.
+_bind_when_dense.add(remat_p)

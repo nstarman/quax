@@ -33,6 +33,8 @@ _DISPATCH_MISS = object()
 _dispatch_cache: dict[tuple, Any] = {}
 # Primitives with rules whose all-dense case is a plain bind, so `quaxify`'s
 # fast path may still bind them directly when every operand is a plain array.
+# Add a primitive only after registering Quax's own rules for it: registering
+# another rule takes it out again, since that rule may match dense operands.
 _bind_when_dense: set[jexc.Primitive] = set()
 # Caches elsewhere (the quaxified bodies of `jit`, `scan`, ...) that hold
 # results of dispatch, and so must be emptied when a rule is registered.
@@ -163,6 +165,7 @@ def _register_raw(
     _dispatch_cache.clear()
     for cache in _caches_of_dispatch:
         cache.clear()
+    _bind_when_dense.discard(primitive)
     # Recorded, and reported, only once plum has the rule: a warning raised as
     # an error must not leave this record out of step with plum.
     for key in keys:

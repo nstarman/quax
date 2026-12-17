@@ -506,3 +506,25 @@ def test_two_cells_defining_one_name_warn():
     quax.register(primitive)(rules[0])
     with pytest.warns(UserWarning, match="replaces"):
         quax.register(primitive)(rules[1])
+
+
+def test_registering_a_rule_takes_a_primitive_off_the_dense_fast_path():
+    """A user's rule may match plain operands, so it must be dispatched to."""
+    from quax._dispatch import _bind_when_dense
+
+    prim = jexc.Primitive("dense_fast_path_probe")
+    _bind_when_dense.add(prim)
+
+    @quax.register(prim)
+    def _(x: quax.ArrayValue) -> quax.ArrayValue:  # pragma: no cover
+        return x
+
+    assert prim not in _bind_when_dense
+
+
+def test_quaxs_own_rules_keep_their_primitives_on_the_dense_fast_path():
+    from jax._src.ad_checkpoint import remat_p
+
+    from quax._dispatch import _bind_when_dense
+
+    assert remat_p in _bind_when_dense
