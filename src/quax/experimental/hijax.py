@@ -42,7 +42,7 @@ from jax._src.ad_util import add_jaxvals_p
 from jaxtyping import ArrayLike
 
 from .._compat import hi_aval, JAX_VERSION
-from .._dispatch import _bind_when_dense, _default_process, register
+from .._dispatch import _bind_dense_directly, _default_process, register
 from .._quaxify import quaxify
 from .._values import ArrayValue, Value, ValueLike
 
@@ -302,4 +302,6 @@ def add_any_array_hivalue(x: ArrayLike, y: HiValue, /) -> Any:
 
 
 # Two plain cotangents are summed as JAX would; only a `HiValue` needs a rule.
-_bind_when_dense.add(add_jaxvals_p)
+_bind_dense_directly(
+    add_jaxvals_p, add_any_hivalue_hivalue, add_any_hivalue_array, add_any_array_hivalue
+)

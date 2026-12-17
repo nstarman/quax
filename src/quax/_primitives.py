@@ -23,7 +23,7 @@ from ._compat import (
     typeof,
     unpack_scan_args,
 )
-from ._dispatch import _bind_when_dense, _caches_of_dispatch, register
+from ._dispatch import _bind_dense_directly, _caches_of_dispatch, register
 from ._quaxify import _Quaxify, quaxify
 from ._values import _is_value, _make_cache_finalizer, ArrayValue
 
@@ -492,4 +492,4 @@ def remat_quax(
 
 
 # Its all-dense case binds `remat_p` as is.
-_bind_when_dense.add(remat_p)
+_bind_dense_directly(remat_p, remat_quax)

@@ -528,3 +528,26 @@ def test_quaxs_own_rules_keep_their_primitives_on_the_dense_fast_path():
     from quax._dispatch import _bind_when_dense
 
     assert remat_p in _bind_when_dense
+
+
+def test_quaxs_own_rules_do_not_put_back_a_primitive_a_user_has_a_rule_for():
+    """Quax adds a primitive to the fast path only when its rules are the only ones."""
+    from quax._dispatch import _bind_dense_directly, _bind_when_dense
+
+    prim = jexc.Primitive("dense_fast_path_probe_2")
+
+    @quax.register(prim)
+    def users(x: quax.ArrayValue) -> quax.ArrayValue:  # pragma: no cover
+        return x
+
+    def quaxs_own(x: ArrayLike) -> Any:  # pragma: no cover
+        return x
+
+    quax.register(prim)(quaxs_own)
+    _bind_dense_directly(prim, quaxs_own)
+    assert prim not in _bind_when_dense
+
+    other = jexc.Primitive("dense_fast_path_probe_3")
+    quax.register(other)(quaxs_own)
+    _bind_dense_directly(other, quaxs_own)
+    assert other in _bind_when_dense
