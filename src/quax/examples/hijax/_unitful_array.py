@@ -51,6 +51,7 @@ from quax.experimental.hijax import (
     ShapedArray,
 )
 
+from ..._compat import JAX_GE_0_12_0
 from ..._trace import _QuaxTracer
 from ..unitful import Dimension
 
@@ -1114,6 +1115,14 @@ def wrap(x: ArrayLike, units: UnitsLike = (), /) -> UnitfulArray:
     """
     # A Python scalar reaches here as a typed literal, which has no `.shape`.
     x = jnp.asarray(x)
+    if (
+        not JAX_GE_0_12_0
+        and x.ndim == 0
+        and jax.sharding.get_abstract_mesh().manual_axes
+    ):
+        # Before JAX 0.12, `shard_map` lowering cannot read a scalar constant
+        # (a jaxpr literal) fed to a hi primitive (a JAX bug); make it a value.
+        x = jax.lax.optimization_barrier(x)
     return Wrap(jax.typeof(x), to_units(units))(x)
 
 

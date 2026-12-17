@@ -708,6 +708,26 @@ def test_a_bad_unitful_spec_is_refused(in_spec, out_spec, match, no_tracer_leak_
         f(x)
 
 
+def test_a_constant_wrapped_inside_shard_map(no_tracer_leak_check):
+    """Before JAX 0.12, a scalar literal fed to a hi primitive broke lowering."""
+    from jax.sharding import PartitionSpec as P
+
+    from quax.examples.hijax import UnitfulArrayPspec
+
+    mesh, x, _ = _mesh_and_values()
+    spec = UnitfulArrayPspec(P("i"))
+    f = jax.jit(
+        jax.shard_map(
+            lambda z: hijax.mul(hijax.wrap(jnp.ones(()), ()), z),
+            mesh=mesh,
+            in_specs=spec,
+            out_specs=spec,
+        )
+    )
+
+    assert jnp.array_equal(hijax.unwrap(f(x)), hijax.unwrap(x))
+
+
 def test_a_quaxified_value_meets_a_varying_plain_array(no_tracer_leak_check):
     """`jnp` casts the replicated `Unitful` to varying with `pvary`."""
     from jax.sharding import NamedSharding, PartitionSpec as P
