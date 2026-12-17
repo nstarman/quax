@@ -117,10 +117,16 @@ Messages are quoted from the source of `quax` and `quax.experimental.hijax`.
     `lambda x, y, **kw: fn(x, y)`.
 
 `Primals and tangents had the same class, but different flattened results.`
-:   **When.** Forward-mode differentiation under `quaxify` produces a primal and a
-    tangent of the same `quax.Value` class that flatten to different pytrees.
-    TODO(verify): the user-level code that reaches this; no test or doc
-    reproduces it.
+:   **When.** A `jax.custom_jvp` function is called with a `quax.Value` under
+    `quaxify`, the quaxified function is differentiated from outside
+    (`jax.jvp` or `jax.grad` of it), and the JVP rule returns a primal and a tangent of the same
+    `quax.Value` class that flatten to different pytrees: for example a
+    `Unitful` primal in metres with a tangent in square metres, since the units
+    are a static field.
+    **Cause.** JAX pairs each primal leaf with one tangent leaf, so the two must
+    have the same structure.
+    **Fix.** Make the JVP rule return a tangent with the primal's structure,
+    static fields included.
 
 `` Refusing to materialise <type> in `<primitive>`, which would discard what its hijax type carries. Register a rule for `<primitive>`, or override `materialise`. ``
 :   **When.** A primitive with no registered rule reaches a
@@ -189,6 +195,14 @@ Not raised by Quax, but seen under `quaxify`.
 `` AmbiguousLookupError: `<primitive>_dispatcher(...)` is ambiguous. ``
 :   **When.** Two registered rules match a call equally well.
     **Fix.** See [How to resolve an ambiguous rule](../how-to/resolve-an-ambiguous-rule.md).
+
+`Error interpreting argument to <primitive> as a JAX value. The problematic value is of type <type> …`
+:   **When.** A `quax.Value` that did not cross the
+    [`quaxify` boundary](glossary.md), for example one built inside the
+    quaxified function, is passed to a `jax.lax` function. A `jnp` function or
+    a Python operator raises a different `TypeError` for the same mistake
+    (`sin requires ndarray or scalar arguments`, `unsupported operand type(s)`).
+    **Fix.** Create the value outside and pass it in as an argument.
 
 `UnexpectedTracerError`
 :   **When.** A value created inside a `quaxify` call is used after that call

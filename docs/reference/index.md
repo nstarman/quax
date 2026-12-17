@@ -23,7 +23,7 @@ for why it behaves as it does, see the [explanation](../explanation/index.md).
 - [What does not work with a hijax value](hijax-limits.md): limits, tested JAX
   versions and the stability promise of `quax.experimental`.
 
-## Not yet written
+## Terms
 
-- **A glossary.** Value, rule, primitive, materialise and the `quaxify` boundary
-  are defined in prose across the explanation pages, not in one place.
+- [Glossary](glossary.md): Value, rule, primitive, materialise, the `quaxify`
+  boundary and the rest, each linked to the page that covers it.

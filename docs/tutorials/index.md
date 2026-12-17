@@ -6,6 +6,9 @@ the ones before it.
 If you already use Quax and have a specific problem, the
 [how-to guides](../how-to/index.md) are the better place.
 
+The terms these pages use are defined in the
+[glossary](../reference/glossary.md).
+
 1. [Use a Quax type](use-a-quax-type.md). Run an unmodified JAX function on
    arrays that carry physical units, catch a units error inside it, and
    differentiate through it.
