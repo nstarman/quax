@@ -156,6 +156,10 @@ class UnitfulArray(metaclass=_UnitfulArrayMeta):
 
     units: Units
 
+    def __post_init__(self) -> None:
+        # The type is never weak (see `_promote`), however this was built.
+        object.__setattr__(self, "array", _strong(self.array))
+
     def __repr__(self) -> str:
         return f"UnitfulArray({self.array}, {str_units(self.units)})"
 
@@ -402,22 +406,22 @@ class UnitfulArrayTy(HiType):
     # -- arithmetic on a tracer of this type; see `UnitfulArray.__add__`.
     # JAX forwards a tracer's operators to these, passing the tracer first.
     def _add(self, x: Any, y: Any) -> Any:
-        return add(x, y)
+        return add(x, y) if _is_jax(y) else NotImplemented
 
     def _radd(self, x: Any, y: Any) -> Any:
-        return add(y, x)
+        return add(y, x) if _is_jax(y) else NotImplemented
 
     def _sub(self, x: Any, y: Any) -> Any:
-        return sub(x, y)
+        return sub(x, y) if _is_jax(y) else NotImplemented
 
     def _rsub(self, x: Any, y: Any) -> Any:
-        return sub(y, x)
+        return sub(y, x) if _is_jax(y) else NotImplemented
 
     def _mul(self, x: Any, y: Any) -> Any:
-        return mul(x, y)
+        return mul(x, y) if _is_jax(y) else NotImplemented
 
     def _rmul(self, x: Any, y: Any) -> Any:
-        return mul(y, x)
+        return mul(y, x) if _is_jax(y) else NotImplemented
 
     def _neg(self, x: Any) -> Any:
         return _negate(x)

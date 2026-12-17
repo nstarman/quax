@@ -1183,6 +1183,42 @@ def test_subtracting_mismatched_units_says_subtract():
         q - jnp.ones(3)
 
 
+def test_a_traced_unitful_array_defers_to_an_operand_jax_cannot_type(
+    no_tracer_leak_check,
+):
+    class Other:
+        def __radd__(self, q):
+            return "add"
+
+        def __rsub__(self, q):
+            return "sub"
+
+        def __rmul__(self, q):
+            return "mul"
+
+    q = hijax.wrap(jnp.ones(3), meters)
+    seen = []
+
+    @jax.jit
+    def f(q):
+        seen.extend([q + Other(), q - Other(), q * Other()])
+        return q
+
+    f(q)
+
+    assert seen == ["add", "sub", "mul"]
+
+
+def test_a_unitful_array_built_directly_is_not_weak(no_tracer_leak_check):
+    q = UnitfulArray(jnp.asarray(2.0), ((meters, 1),))
+
+    def f(q):
+        return hijax.unwrap(q) * jnp.ones(3, jnp.float16)
+
+    assert not jax.typeof(q.array).weak_type
+    assert f(q).dtype == jax.jit(f)(q).dtype == jax.typeof(q).dtype
+
+
 def test_an_operand_jax_cannot_type_gets_its_own_reflected_method():
     class Other:
         def __rmul__(self, q):
