@@ -9,7 +9,7 @@ from jax._src.ad_checkpoint import remat_p
 
 import quax
 from quax._dispatch import _rules
-from quax._primitives import _remat_key_type, remat_quax
+from quax._primitives import _leaf_types, remat_quax
 from quax.examples.lora import LoraArray
 from quax.examples.unitful import meters, Unitful
 from quax.examples.zero import Zero
@@ -101,7 +101,7 @@ def test_the_cache_key_includes_a_hi_types_lo_types():
     q = hijax.wrap(jnp.ones(3), ())
     ty = jax.typeof(q)
 
-    assert _remat_key_type(q) == (ty, tuple(ty.lo_ty()))
+    assert _leaf_types([q]) == ((ty, tuple(ty.lo_ty())),)
 
 
 def test_checkpoint_of_plain_arrays_is_bound_as_is():
