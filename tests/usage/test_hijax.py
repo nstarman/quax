@@ -1011,7 +1011,7 @@ def test_sum_over_a_negative_axis():
 def test_sum_over_an_out_of_range_axis_raises(axis):
     q = hijax.wrap(jnp.ones((2, 3)), meters)
 
-    with pytest.raises(ValueError, match="out of range"):
+    with pytest.raises(ValueError, match="out of bounds"):
         hijax.sum(q, (axis,))
 
 

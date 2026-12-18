@@ -108,16 +108,16 @@ register_hitype: Any = _resolve("register_hitype")
 
 _MISSING = [
     name
-    for name, obj in [
-        ("HiPrim/VJPHiPrimitive", HiPrim),
-        ("HiPspec", HiPspec),
-        ("HiType", HiType),
-        ("MappingSpec", MappingSpec),
-        ("ShapedArray", ShapedArray),
-        ("instantiate_zeros", instantiate_zeros),
-        ("register_hitype", register_hitype),
-    ]
-    if obj is None
+    for name in (
+        "HiPrim",
+        "HiPspec",
+        "HiType",
+        "MappingSpec",
+        "ShapedArray",
+        "instantiate_zeros",
+        "register_hitype",
+    )
+    if globals()[name] is None
 ]
 if _MISSING:  # pragma: no cover -- needs an old JAX to reach
     raise ImportError(
@@ -227,17 +227,13 @@ class HiValue(ArrayValue):
 
 
 def _refusal_message(v: "HiValue", primitive: jexc.Primitive | None = None, /) -> str:
-    name = type(v).__name__
-    if primitive is None:
-        return (
-            f"Refusing to materialise {name}, which would discard what its hijax "
-            "type carries. Register a rule for the primitive, or override "
-            "`materialise`."
-        )
+    where, rule = ("", "the primitive")
+    if primitive is not None:
+        where, rule = f" in `{primitive.name}`", f"`{primitive.name}`"
     return (
-        f"Refusing to materialise {name} in `{primitive.name}`, which would "
-        "discard what its hijax type carries. Register a rule for "
-        f"`{primitive.name}`, or override `materialise`."
+        f"Refusing to materialise {type(v).__name__}{where}, which would discard "
+        f"what its hijax type carries. Register a rule for {rule}, or override "
+        "`materialise`."
     )
 
 

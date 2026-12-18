@@ -174,16 +174,15 @@ Messages are quoted from the source of `quax` and `quax.experimental.hijax`.
     Results are unaffected; tracing code with many `Value`s is slower.
     **Fix.** Install an Equinox version this Quax supports, or upgrade Quax.
 
-`` UserWarning: `<new rule>` replaces `<earlier rule>` as the rule for `<primitive>` with signature <signature>, so the earlier rule will no longer be used there. … ``
-:   **When.** `quax.register` is given a rule with the same signature and
-    `precedence` as one already registered for `<primitive>`. With `unwrap=`,
-    one warning covers every operand combination the call replaced. The
-    warning points at the second registration.
-    **Cause.** Plum keeps one rule per signature, so the new rule silently
-    took the earlier one's place. Registering the same function object again,
-    or re-running the same module-level definition (a notebook cell), does not
-    warn; a lambda, closure or partial registered again does. A rule whose
-    annotations cannot be resolved yet (a forward reference) is not checked.
+`` MethodRedefinitionWarning: `<new method>` (`<file>:<line>`) overwrites the earlier definition `<earlier method>` (`<file>:<line>`). ``
+:   **When.** `quax.register` was given a rule with the same signature and
+    `precedence` as one already registered for the primitive. Plum raises it
+    when it next resolves the primitive's rules (usually the first dispatch
+    after registering), not at the registration itself. With `unwrap=`, there
+    is one warning per operand combination replaced.
+    **Cause.** Plum keeps one rule per signature, so the new rule took the
+    earlier one's place. Re-running a notebook cell that registers a rule
+    warns too.
     **Fix.** If the replacement is intended, ignore or filter the warning.
     Otherwise give one of the rules a different signature, or a higher
     `precedence` so that both stay registered and it wins where both match.

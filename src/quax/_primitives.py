@@ -106,10 +106,16 @@ def _leaf_types(leaves: Any) -> tuple[Any, ...]:
     A pytree structure does not fix its leaves' shapes and dtypes: one `Value`
     class can hold int16 leaves in one call and int32 leaves in the next (with
     the same `aval()`, so the same outer jaxpr). A quaxified body traced for
-    one set of leaf types is wrong for another, so the types are part of the key,
-    with a hijax type's lo types spelled out (see `_remat_key_type`).
+    one set of leaf types is wrong for another, so the types are part of the key.
+
+    A hijax type may leave its lo types out of its equality, but the traced
+    body depends on them (their shardings, the manual axes they vary over), so
+    they are spelled out.
     """
-    return tuple(_remat_key_type(x) for x in leaves)
+    return tuple(
+        (typeof(x), tuple(typeof(x).lo_ty())) if hi_aval(x) is not None else typeof(x)
+        for x in leaves
+    )
 
 
 # One retrace settles a wrapper change; anything still moving after that is not
@@ -298,16 +304,12 @@ def while_quax(
     return result
 
 
-_sentinel = object()
-
-
 @register(jax.lax.cond_p)
 def cond_quax(
     index: ArrayLike,
     *args: ArrayValue | ArrayLike,
     branches: tuple[ClosedJaxpr, ...],
-    linear: tuple[bool, ...] | object = _sentinel,
-    branches_platforms: tuple[str, ...] | object = _sentinel,
+    **params: Any,  # `linear` and `branches_platforms`, on the JAXs that have them
 ) -> Any:
     flat_args, in_tree = jtu.tree_flatten(args)
 
@@ -349,11 +351,7 @@ def cond_quax(
                 _COND_HI_TYPES_DISAGREE.format(i=i, before=before, after=after, j=j)
             )
 
-    kwargs = {"linear": linear} if linear is not _sentinel else {}
-    if branches_platforms is not _sentinel:
-        kwargs["branches_platforms"] = branches_platforms
-
-    out_val = jax.lax.cond_p.bind(index, *flat_args, branches=quax_branches, **kwargs)
+    out_val = jax.lax.cond_p.bind(index, *flat_args, branches=quax_branches, **params)
     return jtu.tree_unflatten(out_trees[0], out_val)
 
 
@@ -478,19 +476,6 @@ _caches_of_dispatch.extend(
 )
 
 
-def _remat_key_type(x: Any, /) -> Any:
-    """`x`'s type, for the cache key, with a hi type's lo types spelled out.
-
-    A hijax type may leave its lo types out of its equality, but the traced
-    body depends on them: on their shardings and on which manual axes they vary
-    over.
-    """
-    aval = typeof(x)
-    if hi_aval(x) is None:
-        return aval
-    return (aval, tuple(aval.lo_ty()))
-
-
 @register(remat_p)
 def remat_quax(
     *args: Any,  # a concrete hijax value is neither an `ArrayLike` nor a Value
@@ -519,7 +504,7 @@ def remat_quax(
     if not any(_is_value(x) for x in args):  # nothing to quaxify
         return remat_p.bind(*args, jaxpr=jaxpr, prevent_cse=prevent_cse, **params)
 
-    key = (id(jaxpr), treedef, tuple(_remat_key_type(x) for x in leaves))
+    key = (id(jaxpr), treedef, _leaf_types(leaves))
     entry = _remat_quax_cache.get(key)
     if entry is None:
         fn = jexc.jaxpr_as_fun(ClosedJaxpr(jaxpr, ()))

@@ -28,6 +28,7 @@ __all__ = (
     "wrap",
 )
 
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any, TypeAlias
@@ -39,6 +40,7 @@ import numpy as np
 from jax._src.interpreters import ad
 from jax.sharding import PartitionSpec
 from jaxtyping import ArrayLike
+from numpy.lib.array_utils import normalize_axis_tuple
 
 from quax.experimental.hijax import (
     HiPrim,
@@ -87,9 +89,8 @@ def to_units(units: UnitsLike, /) -> Units:
 
 def mul_units(a: Units, b: Units, /) -> Units:
     """Multiply two units: add their exponents."""
-    merged: dict[Dimension, int] = dict(a)
-    for dim, exponent in b:
-        merged[dim] = merged.get(dim, 0) + exponent
+    merged = Counter(dict(a))
+    merged.update(dict(b))  # unlike `+`, keeps negative exponents
     return to_units(merged)
 
 
@@ -452,12 +453,10 @@ def _as_declared(array: Any, aval: "UnitfulArrayTy", /) -> UnitfulArray:
 
     The type is never weak, but `jnp` arithmetic with a Python scalar returns
     a weakly typed array, of another dtype than declared when an integer meets
-    a float.
+    a float. `convert_element_type` returns a strong array, and is a no-op on
+    one that already is in the declared dtype.
     """
-    if jax.typeof(array).dtype != aval.dtype or getattr(
-        jax.typeof(array), "weak_type", False
-    ):
-        array = jax.lax.convert_element_type(array, aval.dtype)
+    array = jax.lax.convert_element_type(array, aval.dtype)
     return UnitfulArray(array, aval.units)  # pyright: ignore[reportArgumentType]
 
 
@@ -921,13 +920,10 @@ class Sum(_Differentiable):
         super().__init__()
 
     def expand(self, q: UnitfulArray) -> UnitfulArray:
-        # `jnp.sum` would widen a small integer type to int32.
-        array = jnp.asarray(q.array)
-        if array.dtype == bool:  # `reduce_sum` refuses bool
-            array = jnp.sum(array, axis=self.axes)
-        else:
-            array = jax.lax.reduce_sum(array, self.axes)
-        return _as_declared(array, self.out_aval)
+        # Not `jnp.sum`, which would widen a small integer type to int32. A bool
+        # is cast to the declared int first, since `reduce_sum` refuses bool.
+        array = jax.lax.convert_element_type(q.array, self.out_aval.dtype)
+        return UnitfulArray(jax.lax.reduce_sum(array, self.axes), q.units)
 
     def jvp(self, primals: Any, tangents: Any) -> Any:
         (q,), (t,) = primals, tangents
@@ -1090,10 +1086,9 @@ def _negate(x: Any, /) -> Any:
     aval = jax.typeof(x)
     if not isinstance(aval, UnitfulArrayTy):
         return -x
-    if jnp.issubdtype(aval.dtype, jnp.unsignedinteger):
-        # -1 does not fit; its wrapped-around value negates the same way.
-        return mul(np.array(-1).astype(aval.dtype), x)
-    return mul(-1, x)
+    # In `x`'s own dtype: for an unsigned one, -1 wraps around, and its
+    # wrapped-around value negates the same way.
+    return mul(np.array(-1).astype(aval.dtype), x)
 
 
 def _lo_varying(aval: Any, /) -> frozenset:
@@ -1186,14 +1181,10 @@ def int_pow(q: UnitfulArray, y: int, /) -> UnitfulArray:
 
 def sum(q: UnitfulArray, axes: tuple[int, ...] | None = None, /) -> UnitfulArray:
     """Sum a unitful array over `axes`, or over every axis if `axes` is `None`."""
-    ndim = len(jax.typeof(q).shape)
-    if axes is None:
-        axes = tuple(range(ndim))
-    for a in axes:
-        if not -ndim <= a < ndim:
-            msg = f"axis {a} is out of range for a unitful array of rank {ndim}"
-            raise ValueError(msg)
-    return Sum(jax.typeof(q), tuple(a + ndim if a < 0 else a for a in axes))(q)
+    aval = jax.typeof(q)
+    # Raises `AxisError` (a `ValueError`) for an axis out of range, as `jnp` does.
+    axes = normalize_axis_tuple(range(aval.ndim) if axes is None else axes, aval.ndim)
+    return Sum(aval, axes)(q)
 
 
 def broadcast_in_dim(
