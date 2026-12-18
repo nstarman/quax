@@ -5,18 +5,23 @@ __all__ = (
     # Flags
     "JAX_GE_0_8_0",
     "JAX_GE_0_9_2",
+    "JAX_GE_0_10_0",
     "JAX_GE_0_10_1",
     "JAX_GE_0_10_2",
     "JAX_GE_0_11_0",
     # Features
     "ClosedJaxpr",
+    "flat_tree",
     "hi_aval",
     "jit_p",
     "is_early_inline",
+    "manual_axes",
     "scan_bind_params",
     "to_ct_aval",
     "typeof",
     "unpack_scan_args",
+    "varying_axes",
+    "with_varying",
 )
 
 from collections.abc import Callable, Sequence
@@ -36,6 +41,7 @@ JAX_VERSION: Final = Version(version("jax"))
 JAX_GE_0_8_0: Final = JAX_VERSION >= Version("0.8.0")
 JAX_GE_0_8_2: Final = JAX_VERSION >= Version("0.8.2")
 JAX_GE_0_9_2: Final = JAX_VERSION >= Version("0.9.2")
+JAX_GE_0_10_0: Final = JAX_VERSION >= Version("0.10.0")
 JAX_GE_0_10_1: Final = JAX_VERSION >= Version("0.10.1")
 JAX_GE_0_10_2: Final = JAX_VERSION >= Version("0.10.2")
 JAX_GE_0_11_0: Final = JAX_VERSION >= Version("0.11.0")
@@ -274,3 +280,54 @@ if JAX_GE_0_8_0:
         info. This converter extracts that dtype and creates a proper JAX array.
         """
         return jnp.asarray(obj, dtype=obj.dtype)
+
+
+# `shard_map` passes its body and results as `FlatTree`s from JAX 0.9.2 on (in
+# `jax._src.tree_util` up to 0.10, then in `jax._src.flattree`). Below 0.9.2 it
+# used a different protocol, which Quax does not implement.
+flat_tree: Any = None
+if JAX_GE_0_9_2:
+    try:
+        from jax._src.flattree import flatten as flat_tree
+    except ImportError:  # JAX 0.9.2 to 0.10.x
+        import jax._src.tree_util as _tree_util
+
+        flat_tree = _tree_util.FlatTree.flatten  # pyright: ignore[reportAttributeAccessIssue]
+
+
+# The manual mesh axes an array varies over inside `shard_map`: `aval.vma` up to
+# JAX 0.9, `aval.mat.varying` from 0.10.0 on. A hijax type keeps them in its lo
+# types.
+
+
+def varying_axes(aval: Any, /) -> frozenset[Any]:
+    """The manual mesh axes a value of type `aval` varies over."""
+    if getattr(aval, "is_high", False):
+        out: frozenset[Any] = frozenset()
+        for lo in aval.lo_ty():
+            out |= varying_axes(lo)
+        return out
+    if JAX_GE_0_10_0:
+        return frozenset(aval.mat.varying)
+    return frozenset(aval.vma)
+
+
+def with_varying(aval: Any, axes: frozenset[Any], /) -> Any:
+    """`aval`, marked as varying over the manual mesh axes `axes`.
+
+    An aval built without a mesh (as a `quax.Value`'s usually is) is put on the
+    current one, since JAX only allows varying axes of a mesh the aval is on.
+    """
+    kw: dict[str, Any] = {}
+    sharding = getattr(aval, "sharding", None)
+    if sharding is not None and sharding.mesh.empty:
+        kw["sharding"] = jax_core.get_cur_mesh_sharding()
+    if JAX_GE_0_10_0:
+        mat = aval.mat.update(varying=frozenset(axes))
+        return aval.update(manual_axis_type=mat, **kw)
+    return aval.update(vma=frozenset(axes), **kw)
+
+
+def manual_axes() -> tuple[Any, ...]:
+    """The mesh axes that are manual here: non-empty only inside `shard_map`."""
+    return tuple(jax.sharding.get_abstract_mesh().manual_axes)

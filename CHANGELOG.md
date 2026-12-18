@@ -121,6 +121,25 @@ From a pre-release audit of the primitives Quax has no rule for
   These rules are registered on `quax.Value`, so a type's own
   `Value.default` no longer sees these four primitives; register a rule for
   the type to override them.
+- `jax.shard_map` works *inside* `quaxify` (on JAX 0.9.2 and newer); it used to
+  raise `AttributeError: '_QuaxTrace' object has no attribute
+  'process_shard_map'` for every Quax type. Each array of a `quax.Value` gets the
+  `Value`'s spec, and the body runs on the `Value`s rebuilt from one device's
+  arrays. A `Value` whose arrays are not laid out like itself (a `LoraArray`'s
+  factors, a `Zero` with no arrays) can only be replicated (`P()`); split, it
+  raises `NotImplementedError` naming the type. `pvary`, which `shard_map`
+  inserts on its inputs, keeps a `Value`'s type too, and a `Value` built from a
+  split operand counts as varying over the mesh axes, so a replicated array, a
+  Python scalar or a `scan` carry that meets it is marked as varying as well.
+  Use a mesh whose axes are `AxisType.Auto`: a `quax.Value`'s `aval()` carries no
+  sharding, so with `Explicit` axes JAX rejects any `Value` that is not a hijax
+  type (`in_specs passed to shard_map: P('i',) does not match the specs of the
+  input: P(None,)`). A `Value` the body builds and returns is checked like an
+  input, except one with no arrays (a `Zero`), whose static shape stays the
+  body's. Collectives (`psum`, `all_gather`) on a `Value` need a rule of the
+  type's own. The body sees one device's shapes, so a `Value` whose type fixes its
+  shape (a static `shape` field, say) fails inside the body with JAX's shape
+  error ([#324](https://github.com/nstarman/quax/pull/324)).
 
 ### hijax fixes and limits
 
