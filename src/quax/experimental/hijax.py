@@ -360,7 +360,7 @@ class _LoweredBind(HiPrim):  # pyright: ignore[reportGeneralTypeIssues, reportUn
         )
 
     def _zero_tangents(self) -> tuple[Any, ...]:
-        return tuple(ty.to_tangent_aval().vspace_zero() for ty in self.out_aval)
+        return tuple(_zero_of(ty.to_tangent_aval()) for ty in self.out_aval)
 
     def jvp(self, primals: Any, tangents: Any) -> Any:
         if self._stops_gradient:
@@ -388,6 +388,13 @@ class _LoweredBind(HiPrim):  # pyright: ignore[reportGeneralTypeIssues, reportUn
 
     def batch(self, axis_data: Any, args: Any, dims: Any) -> Any:
         return self._again(args), dims
+
+
+def _zero_of(aval: Any, /) -> Any:
+    """A zero of `aval`: the hijax type's own, or a plain array's."""
+    if getattr(aval, "is_high", False):
+        return aval.vspace_zero()
+    return jax.numpy.zeros(aval.shape, aval.dtype)
 
 
 def _bind_lowered(

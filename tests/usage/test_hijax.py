@@ -1379,3 +1379,34 @@ def test_checkpoint_name_policy_on_a_hijax_value(no_tracer_leak_check, length):
 
     assert grad.units == PER_METER
     assert jnp.allclose(grad.array, 3 * length.array**2)
+
+
+class _HiAndPlain(quax.Value):
+    """A `Value` with a hijax leaf beside a plain one and an integer one."""
+
+    hi: Unitful
+    plain: jax.Array
+    count: jax.Array
+
+    def aval(self):
+        return jax.core.ShapedArray(self.plain.shape, self.plain.dtype)
+
+    def materialise(self):
+        raise ValueError("refuses")
+
+
+@pytest.mark.parametrize("fn", _IDENTITIES.values(), ids=_IDENTITIES)
+def test_a_value_mixing_hijax_and_plain_arrays(no_tracer_leak_check, length, fn):
+    """Only the hijax array goes through its type's lowering."""
+    v = _HiAndPlain(length, jnp.ones(3), jnp.arange(3))
+
+    def loss(w):
+        out = quax.quaxify(fn)(w)
+        return jnp.sum(out.plain) + jnp.sum(out.hi.array)
+
+    t = _HiAndPlain(length, jnp.ones(3), np.zeros(3, jax.dtypes.float0))
+    factor = 0.0 if fn is jax.lax.stop_gradient else 1.0
+    _, tangent = jax.jvp(loss, (v,), (t,))
+    _, lin = jax.linearize(loss, v)
+    assert jnp.allclose(tangent, factor * 9.0)
+    assert jnp.allclose(lin(t), factor * 9.0)

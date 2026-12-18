@@ -115,6 +115,9 @@ From a pre-release audit of the primitives Quax has no rule for
   value under `jit` (nor `optimization_barrier` or `copy` before 0.12.1); the
   derivative is the identity, or zero for `stop_gradient`, under `grad`, `jvp`,
   `linearize` and `vmap`.
+  These rules are registered on `quax.Value`, so a type's own
+  `Value.default` no longer sees these four primitives; register a rule for
+  the type to override them.
 
 ### hijax fixes and limits
 

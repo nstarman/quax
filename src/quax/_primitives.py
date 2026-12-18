@@ -577,17 +577,31 @@ def _bind_on_leaves(
     leaves, treedef = jtu.tree_flatten(args)
     idx = [i for i, x in enumerate(leaves) if _passes_through(x)]
     arrays = [leaves[i] for i in idx]
-    if any(hi_aval(x) is not None for x in arrays):
-        from .experimental.hijax import _bind_lowered  # noqa: PLC0415
+    is_hi = [hi_aval(x) is not None for x in arrays]
+    if primitive.multiple_results:
+        if any(is_hi):
+            from .experimental.hijax import _bind_lowered  # noqa: PLC0415
 
-        out = _bind_lowered(primitive, arrays, params)
-    elif primitive.multiple_results:
-        out = primitive.bind(*arrays, **params)
+            out = _bind_lowered(primitive, arrays, params)
+        else:
+            out = primitive.bind(*arrays, **params)
     else:
-        out = [_bind_one(primitive, x, params) for x in arrays]
+        # One array at a time, so only a hijax one needs its type's lowering.
+        out = [
+            _bind_lowered_one(primitive, x, params)
+            if hi
+            else _bind_one(primitive, x, params)
+            for x, hi in zip(arrays, is_hi, strict=True)
+        ]
     for i, o in zip(idx, out, strict=True):
         leaves[i] = o
     return jtu.tree_unflatten(treedef, leaves)
+
+
+def _bind_lowered_one(primitive: jexc.Primitive, x: Any, params: dict[str, Any]) -> Any:
+    from .experimental.hijax import _bind_lowered  # noqa: PLC0415
+
+    return _bind_lowered(primitive, [x], params)[0]
 
 
 def _bind_one(primitive: jexc.Primitive, x: Any, params: dict[str, Any]) -> Any:
