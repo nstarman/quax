@@ -6,11 +6,15 @@ import jax.core
 import jax.extend.core as jexc
 import jax.lax as lax
 import jax.numpy as jnp
+import jaxtyping
 import pytest
+from jax._src.core import take_current_trace, TraceTag
 from jaxtyping import Array
 
 import quax
 from quax._compat import typeof
+from quax._dispatch import _default_process
+from quax._trace import _QuaxTrace, _QuaxTracer
 
 
 def test_jit_inline():
@@ -122,10 +126,6 @@ def test_default_path():
 
 def test_quax_tracer_aval_cached():
     """_QuaxTracer caches aval() at construction; repeated .aval access is free."""
-    import jax._src.core as jcore
-
-    from quax._trace import _QuaxTrace, _QuaxTracer
-
     call_count = 0
 
     class CountedValue(quax.ArrayValue):
@@ -140,8 +140,8 @@ def test_quax_tracer_aval_cached():
             return typeof(self.array)
 
     val = CountedValue(jnp.array(1.0))
-    tag = jcore.TraceTag()
-    with jcore.take_current_trace() as parent:
+    tag = TraceTag()
+    with take_current_trace() as parent:
         trace = _QuaxTrace(parent, tag)
         tracer = _QuaxTracer(trace, val)
 
@@ -172,10 +172,6 @@ def test_default_process_rejects_non_array_operand(monkeypatch):
     operand at the parameter boundary before this branch runs. Disable that
     checking so the call takes the production path, where it is off.
     """
-    import jaxtyping
-
-    from quax._dispatch import _default_process
-
     monkeypatch.setattr(jaxtyping.config, "jaxtyping_disable", True)
 
     with pytest.raises(TypeError, match="neither a quax.Value nor"):

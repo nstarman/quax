@@ -7,16 +7,20 @@ units -- so that is what these tests pin down. They also serve as the canary for
 moves, these fail before anything ships.
 """
 
+from types import SimpleNamespace
 from typing import Final
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 import pytest
+from jax.sharding import AxisType, NamedSharding, PartitionSpec as P
 from packaging.version import Version
 
 import quax
 from quax._compat import JAX_VERSION
 from quax._primitives import _scan_quax_cache
+from quax.examples.lora import LoraArray
 
 
 hijax = pytest.importorskip(
@@ -25,8 +29,15 @@ hijax = pytest.importorskip(
     exc_type=ImportError,
 )
 
-from quax.examples.hijax import MAPPED, Unitful, UnitfulArray  # noqa: E402
+from quax.examples.hijax import (  # noqa: E402
+    MAPPED,
+    Unitful,
+    UnitfulArray,
+    UnitfulArrayPspec,
+    UnitfulArrayTy,
+)
 from quax.examples.unitful import kilograms, meters, seconds  # noqa: E402
+from quax.experimental.hijax import add_any_hivalue_hivalue  # noqa: E402
 
 
 PER_METER = ((meters, -1),)
@@ -429,10 +440,6 @@ def test_tree_map_arithmetic_still_checks_units(length):
 
 
 def test_shard_map_under_jit(no_tracer_leak_check):
-    from jax.sharding import NamedSharding, PartitionSpec as P
-
-    from quax.examples.hijax import UnitfulArrayPspec
-
     mesh = jax.make_mesh((len(jax.devices()),), ("i",))
     spec = UnitfulArrayPspec(P("i"))
     n = 2 * len(jax.devices())
@@ -475,10 +482,6 @@ def test_a_python_scalar_keeps_the_array_dtype(no_tracer_leak_check, dtype, op):
 
 def test_a_product_inside_shard_map_varies_like_either_operand(no_tracer_leak_check):
     """Operand order must not decide whether JAX checks replication."""
-    from jax.sharding import NamedSharding, PartitionSpec as P
-
-    from quax.examples.hijax import UnitfulArrayPspec
-
     n = len(jax.devices())
     mesh = jax.make_mesh((n,), ("i",))
     x = hijax.wrap(
@@ -497,10 +500,6 @@ def test_a_product_inside_shard_map_varies_like_either_operand(no_tracer_leak_ch
 
 def test_grad_of_a_replicated_operand_sums_over_the_shards(no_tracer_leak_check):
     """A replicated operand's cotangent is summed over the devices it meets."""
-    from jax.sharding import NamedSharding, PartitionSpec as P
-
-    from quax.examples.hijax import UnitfulArrayPspec
-
     n = len(jax.devices())
     mesh = jax.make_mesh((n,), ("i",))
     xs = jax.device_put(jnp.arange(2.0 * n), NamedSharding(mesh, P("i")))
@@ -538,8 +537,6 @@ def test_grad_inside_quaxify_adds_a_typed_and_a_plain_cotangent(
 
 
 def test_numpy_defers_to_a_unitful_array():
-    import numpy as np
-
     out = np.ones(3, np.float32) * hijax.wrap(jnp.ones(3), meters)
 
     assert isinstance(out, UnitfulArray)
@@ -561,8 +558,6 @@ def test_subtracting_a_python_scalar_keeps_the_array_dtype(no_tracer_leak_check,
 
 
 def _mesh_and_values():
-    from jax.sharding import NamedSharding, PartitionSpec as P
-
     n = len(jax.devices())
     mesh = jax.make_mesh((n,), ("i",))
     x = hijax.wrap(
@@ -574,10 +569,6 @@ def _mesh_and_values():
 
 def test_a_jit_trace_is_not_reused_across_varying_axes(no_tracer_leak_check):
     """A replicated and a varying value of one shape are different types."""
-    from jax.sharding import PartitionSpec as P
-
-    from quax.examples.hijax import UnitfulArrayPspec
-
     mesh, x, y = _mesh_and_values()
     square = jax.jit(lambda q: hijax.mul(q, q))
     seen = []
@@ -596,10 +587,6 @@ def test_a_jit_trace_is_not_reused_across_varying_axes(no_tracer_leak_check):
 
 
 def test_vmap_inside_shard_map_keeps_the_varying_axes(no_tracer_leak_check):
-    from jax.sharding import PartitionSpec as P
-
-    from quax.examples.hijax import UnitfulArrayPspec
-
     mesh, x, _ = _mesh_and_values()
     seen = []
 
@@ -623,10 +610,6 @@ def test_vmap_inside_shard_map_keeps_the_varying_axes(no_tracer_leak_check):
 
 def test_a_hijax_output_is_checked_against_its_out_spec(no_tracer_leak_check):
     """JAX checks only plain `PartitionSpec`s, so the type checks its own."""
-    from jax.sharding import PartitionSpec as P
-
-    from quax.examples.hijax import UnitfulArrayPspec
-
     mesh, x, _ = _mesh_and_values()
     f = jax.jit(
         jax.shard_map(
@@ -641,8 +624,6 @@ def test_a_hijax_output_is_checked_against_its_out_spec(no_tracer_leak_check):
 
 
 def test_a_plain_partition_spec_works_as_a_spec(no_tracer_leak_check):
-    from jax.sharding import PartitionSpec as P
-
     mesh, x, _ = _mesh_and_values()
     f = jax.jit(
         jax.shard_map(
@@ -659,10 +640,6 @@ def test_a_plain_partition_spec_works_as_a_spec(no_tracer_leak_check):
 def test_shard_map_infers_in_specs_from_a_unitful_arguments_sharding(
     no_tracer_leak_check,
 ):
-    from jax.sharding import AxisType, NamedSharding, PartitionSpec as P
-
-    from quax.examples.hijax import UnitfulArrayPspec
-
     n = len(jax.devices())
     mesh = jax.make_mesh((n,), ("i",), axis_types=(AxisType.Explicit,))
     a = jax.device_put(jnp.arange(2.0 * n), NamedSharding(mesh, P("i")))
@@ -690,10 +667,6 @@ def test_shard_map_infers_in_specs_from_a_unitful_arguments_sharding(
 )
 def test_a_bad_unitful_spec_is_refused(in_spec, out_spec, match, no_tracer_leak_check):
     """JAX checks a spec's rank and axis names for a plain `PartitionSpec` only."""
-    from jax.sharding import PartitionSpec as P
-
-    from quax.examples.hijax import UnitfulArrayPspec
-
     mesh, x, _ = _mesh_and_values()
     f = jax.jit(
         jax.shard_map(
@@ -710,10 +683,6 @@ def test_a_bad_unitful_spec_is_refused(in_spec, out_spec, match, no_tracer_leak_
 
 def test_a_constant_wrapped_inside_shard_map(no_tracer_leak_check):
     """Before JAX 0.12, a scalar literal fed to a hi primitive broke lowering."""
-    from jax.sharding import PartitionSpec as P
-
-    from quax.examples.hijax import UnitfulArrayPspec
-
     mesh, x, _ = _mesh_and_values()
     spec = UnitfulArrayPspec(P("i"))
     f = jax.jit(
@@ -730,10 +699,6 @@ def test_a_constant_wrapped_inside_shard_map(no_tracer_leak_check):
 
 def test_a_quaxified_value_meets_a_varying_plain_array(no_tracer_leak_check):
     """`jnp` casts the replicated `Unitful` to varying with `pvary`."""
-    from jax.sharding import NamedSharding, PartitionSpec as P
-
-    from quax.examples.hijax import UnitfulArrayPspec
-
     n = len(jax.devices())
     mesh = jax.make_mesh((n,), ("i",))
     c = jax.device_put(jnp.arange(2.0 * n), NamedSharding(mesh, P("i")))
@@ -803,10 +768,6 @@ def test_a_python_scalars_gradient_keeps_its_own_dtype():
 
 
 def test_a_cotangent_spec_swaps_reduced_and_unreduced():
-    from jax.sharding import PartitionSpec as P
-
-    from quax.examples.hijax import UnitfulArrayPspec
-
     spec = UnitfulArrayPspec(P("i", reduced={"j"}))
 
     ct = spec.to_ct_spec()
@@ -816,8 +777,6 @@ def test_a_cotangent_spec_swaps_reduced_and_unreduced():
 
 
 def test_a_type_hashes_the_same_inside_a_mesh():
-    from quax.examples.hijax import UnitfulArrayTy
-
     ty = UnitfulArrayTy((4,), jnp.float32, ((meters, 1),))
     mesh = jax.make_mesh((len(jax.devices()),), ("i",))
     with jax.set_mesh(mesh):
@@ -828,10 +787,6 @@ def test_a_type_hashes_the_same_inside_a_mesh():
 
 def test_a_varying_value_meets_a_varying_plain_array(no_tracer_leak_check):
     """`jnp` asks to make it vary over axes it already varies over."""
-    from jax.sharding import NamedSharding, PartitionSpec as P
-
-    from quax.examples.hijax import UnitfulArrayPspec
-
     n = len(jax.devices())
     mesh = jax.make_mesh((n,), ("i",))
     a = jax.device_put(jnp.arange(2.0 * n), NamedSharding(mesh, P("i")))
@@ -850,8 +805,6 @@ def test_a_varying_value_meets_a_varying_plain_array(no_tracer_leak_check):
 
 
 def test_a_zero_has_the_type_it_was_made_from(no_tracer_leak_check):
-    from jax.sharding import AxisType, NamedSharding, PartitionSpec as P
-
     n = len(jax.devices())
     mesh = jax.make_mesh((n,), ("i",), axis_types=(AxisType.Explicit,))
     with jax.set_mesh(mesh):
@@ -886,8 +839,6 @@ def test_grad_inside_quaxify_through_a_scan_with_units(no_tracer_leak_check):
 
 
 def test_an_eager_scan_over_a_sharded_value_outside_a_mesh(no_tracer_leak_check):
-    from jax.sharding import NamedSharding, PartitionSpec as P
-
     n = len(jax.devices())
     mesh = jax.make_mesh((n,), ("i",))
     xs = jax.device_put(jnp.ones((3, 2 * n)), NamedSharding(mesh, P(None, "i")))
@@ -900,8 +851,6 @@ def test_an_eager_scan_over_a_sharded_value_outside_a_mesh(no_tracer_leak_check)
 
 
 def test_a_plain_operand_first_keeps_the_unitful_ones_sharding(no_tracer_leak_check):
-    from jax.sharding import AxisType, NamedSharding, PartitionSpec as P
-
     n = len(jax.devices())
     mesh = jax.make_mesh((n,), ("i",), axis_types=(AxisType.Explicit,))
     with jax.set_mesh(mesh):
@@ -916,8 +865,6 @@ def test_a_plain_operand_first_keeps_the_unitful_ones_sharding(no_tracer_leak_ch
 
 
 def test_types_differing_only_in_sharding_print_differently():
-    from jax.sharding import AxisType, NamedSharding, PartitionSpec as P
-
     n = len(jax.devices())
     if n == 1:
         pytest.skip("needs more than one device")
@@ -930,8 +877,6 @@ def test_types_differing_only_in_sharding_print_differently():
 
 
 def test_a_types_hash_does_not_depend_on_how_the_dtype_was_spelled():
-    from quax.examples.hijax import UnitfulArrayTy
-
     a = UnitfulArrayTy((4,), jnp.float32, ((meters, 1),))
     b = jax.typeof(hijax.wrap(jnp.zeros(4), meters))
     assert a == b
@@ -943,8 +888,6 @@ def test_a_types_hash_does_not_depend_on_how_the_dtype_was_spelled():
     reason="before 0.12.1, jax.checkpoint itself drops a type its body makes",
 )
 def test_checkpoint_keeps_a_hijax_value_the_body_makes(no_tracer_leak_check):
-    from quax.examples.lora import LoraArray
-
     w = LoraArray(jnp.ones((3, 3)), rank=1, key=jax.random.key(0))
     x = jnp.ones(3)
 
@@ -964,15 +907,10 @@ def test_negating_an_unsigned_array_wraps_around_like_jnp():
 
 
 def test_nested_shard_map_allows_the_outer_manual_axis(no_tracer_leak_check):
-    from jax.sharding import PartitionSpec as P
-
-    from quax.examples.hijax import UnitfulArrayPspec
-
     n = len(jax.devices())
     if n < 4:
         pytest.skip("needs four devices")
     mesh = jax.make_mesh((2, n // 2), ("i", "j"))
-    from jax.sharding import NamedSharding
 
     x = hijax.wrap(
         jax.device_put(jnp.arange(4.0 * n).reshape(4, n), NamedSharding(mesh, P("i"))),
@@ -1003,9 +941,6 @@ def test_nested_shard_map_allows_the_outer_manual_axis(no_tracer_leak_check):
 
 def test_adding_cotangents_of_a_type_without_vspace_add_falls_back():
     """As for any primitive with no rule: `HiValue.default` refuses, naming it."""
-    from quax.examples.hijax import UnitfulArrayTy
-    from quax.experimental.hijax import add_any_hivalue_hivalue
-
     x = Unitful(jnp.arange(3.0), ())
     original = UnitfulArrayTy.vspace_add
     try:
@@ -1017,12 +952,6 @@ def test_adding_cotangents_of_a_type_without_vspace_add_falls_back():
 
 
 def test_an_unreduced_output_under_a_replicated_out_spec_is_refused():
-    from types import SimpleNamespace
-
-    from jax.sharding import PartitionSpec as P
-
-    from quax.examples.hijax import UnitfulArrayPspec, UnitfulArrayTy
-
     # A stand-in for an array type unreduced over "i", as JAX builds inside a
     # `shard_map` with explicit axes.
     lo = SimpleNamespace(
@@ -1040,10 +969,6 @@ def test_an_unreduced_output_under_a_replicated_out_spec_is_refused():
 
 @pytest.mark.parametrize("y", [0, 2, 3])
 def test_grad_of_a_power_across_shard_map(no_tracer_leak_check, y):
-    from jax.sharding import NamedSharding, PartitionSpec as P
-
-    from quax.examples.hijax import UnitfulArrayPspec
-
     n = len(jax.devices())
     mesh = jax.make_mesh((n,), ("x",))
     a = jax.device_put(jnp.arange(1.0, 2.0 * n + 1), NamedSharding(mesh, P("x")))
@@ -1122,8 +1047,6 @@ def test_a_quaxified_value_is_not_taken_for_a_plain_array():
 
 
 def test_grad_in_a_mesh_of_a_value_made_outside_it(no_tracer_leak_check):
-    from jax.sharding import AxisType
-
     n = len(jax.devices())
     mesh = jax.make_mesh((n,), ("i",), axis_types=(AxisType.Explicit,))
     q = hijax.wrap(jnp.arange(2.0 * n), meters)
@@ -1135,8 +1058,6 @@ def test_grad_in_a_mesh_of_a_value_made_outside_it(no_tracer_leak_check):
 
 
 def test_a_value_made_outside_a_mesh_meets_a_sharded_one(no_tracer_leak_check):
-    from jax.sharding import AxisType, NamedSharding, PartitionSpec as P
-
     n = len(jax.devices())
     mesh = jax.make_mesh((n,), ("i",), axis_types=(AxisType.Explicit,))
     a = jnp.arange(2.0 * n)
@@ -1153,8 +1074,6 @@ def test_a_value_made_outside_a_mesh_meets_a_sharded_one(no_tracer_leak_check):
 
 @pytest.mark.parametrize("order", ["sharded_first", "sharded_second"])
 def test_an_operand_with_no_mesh_meets_a_sharded_one(order, no_tracer_leak_check):
-    from jax.sharding import AxisType, NamedSharding, PartitionSpec as P
-
     n = len(jax.devices())
     mesh = jax.make_mesh((n,), ("i",), axis_types=(AxisType.Explicit,))
     x = jnp.arange(2.0 * n)
@@ -1173,8 +1092,6 @@ def test_a_fresh_value_matches_a_sharded_one_in_cond_and_scan(
     axis_type, no_tracer_leak_check
 ):
     """As for plain arrays, a value with no mesh matches one on a mesh."""
-    from jax.sharding import AxisType, NamedSharding, PartitionSpec as P
-
     n = len(jax.devices())
     mesh = jax.make_mesh((n,), ("i",), axis_types=(getattr(AxisType, axis_type),))
     x = jnp.arange(2.0 * n)

@@ -1,10 +1,15 @@
 """`jax.checkpoint` *inside* `quaxify`: the `remat_p` rule."""
 
+import equinox as eqx
 import jax
+import jax.extend.core as jexc
 import jax.numpy as jnp
 import pytest
+from jax._src.ad_checkpoint import remat_p
 
 import quax
+from quax._dispatch import _rules
+from quax._primitives import _remat_key_type, remat_quax
 from quax.examples.lora import LoraArray
 from quax.examples.unitful import meters, Unitful
 from quax.examples.zero import Zero
@@ -92,7 +97,6 @@ def test_differentiated_is_passed_through():
 def test_the_cache_key_includes_a_hi_types_lo_types():
     """A hi type may not compare its lo types; the traced body depends on them."""
     hijax = pytest.importorskip("quax.examples.hijax")
-    from quax._primitives import _remat_key_type
 
     q = hijax.wrap(jnp.ones(3), ())
     ty = jax.typeof(q)
@@ -102,8 +106,6 @@ def test_the_cache_key_includes_a_hi_types_lo_types():
 
 def test_checkpoint_of_plain_arrays_is_bound_as_is():
     """The rule's own all-plain branch, which `quaxify`'s fast path usually skips."""
-    from quax._primitives import remat_quax
-
     (eqn,) = _remat_eqns(
         jax.make_jaxpr(jax.checkpoint(lambda a, b: a * b))(jnp.ones(3), jnp.ones(3))
     )
@@ -117,8 +119,6 @@ def test_checkpoint_of_plain_arrays_is_bound_as_is():
 
 def test_a_rule_registered_later_is_used_by_a_checkpointed_body():
     """The quaxified body is cached; registering a rule must empty that cache."""
-    import equinox as eqx
-    import jax.extend.core as jexc
 
     class Tagged(quax.ArrayValue):
         array: jax.Array
@@ -177,9 +177,6 @@ def test_the_rule_takes_a_hijax_argument_beside_a_value():
     hijax = pytest.importorskip(
         "quax.examples.hijax", reason="jax.experimental.hijax is unavailable"
     )
-    from jax._src.ad_checkpoint import remat_p
-
-    from quax._dispatch import _rules
 
     args = (Unitful(jnp.ones(3), meters), hijax.wrap(jnp.arange(3.0), meters))
 

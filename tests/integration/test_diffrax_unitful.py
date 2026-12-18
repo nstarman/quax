@@ -2,7 +2,7 @@
 
 `diffrax` steps its explicit RK stages inside `equinox.internal`'s buffered
 loop, which is built on `jax.custom_vjp` -- so this exercises
-`quax._trace._QuaxTrace.process_custom_vjp_call`.
+`quax._QuaxTrace.process_custom_vjp_call`.
 
 `diffrax.diffeqsolve` is not used *here*: it allocates its `SaveAt` buffer
 with `jnp.full`, which Quax never sees, so `Unitful` comes back out of it
@@ -28,6 +28,7 @@ from equinox.internal._loop.common import maybe_set_p, select_if_vmap_p
 from jaxtyping import ArrayLike
 
 import quax
+from quax._trace import _QuaxTrace
 from quax.examples.unitful import meters, Unitful
 
 
@@ -149,23 +150,21 @@ def test_diffrax_step_propagates_units():
 
 def test_diffrax_step_exercises_custom_vjp():
     """The integration really does route through `process_custom_vjp_call`."""
-    from quax import _trace
-
     calls = 0
-    original = _trace._QuaxTrace.process_custom_vjp_call
+    original = _QuaxTrace.process_custom_vjp_call
 
     def counting(self, *args, **kwargs):
         nonlocal calls
         calls += 1
         return original(self, *args, **kwargs)
 
-    _trace._QuaxTrace.process_custom_vjp_call = counting
+    _QuaxTrace.process_custom_vjp_call = counting
     try:
         quax.quaxify(_step_n)(
             Unitful(jnp.array([1.0]), meters), Unitful(jnp.asarray(-0.5), {})
         )
     finally:
-        _trace._QuaxTrace.process_custom_vjp_call = original
+        _QuaxTrace.process_custom_vjp_call = original
 
     assert calls > 0
 
