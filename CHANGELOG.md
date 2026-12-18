@@ -136,7 +136,9 @@ From a pre-release audit of the primitives Quax has no rule for
   type (`in_specs passed to shard_map: P('i',) does not match the specs of the
   input: P(None,)`). A `Value` the body builds and returns is checked like an
   input, except one with no arrays (a `Zero`), whose static shape stays the
-  body's. Collectives (`psum`, `all_gather`) on a `Value` need a rule of the
+  body's; and only when a `Value` is among the operands, since a `shard_map` of
+  plain arrays alone is JAX's, which splits a returned `Value` as any pytree.
+  Collectives (`psum`, `all_gather`) on a `Value` need a rule of the
   type's own. The body sees one device's shapes, so a `Value` whose type fixes its
   shape (a static `shape` field, say) fails inside the body with JAX's shape
   error ([#324](https://github.com/nstarman/quax/pull/324)).

@@ -117,3 +117,23 @@ def test_a_callback_under_grad_outside_quaxify():
     jax.effects_barrier()
     assert jnp.allclose(grad, jnp.array([2.0, 4.0]))
     assert type(seen[0]) is Unitful
+
+
+def test_the_rebuilt_callback_is_equal_across_calls():
+    """JAX caches an eager primitive by its parameters, the callback included: an
+    equal callback for equal operands lets it reuse the compilation.
+    """
+
+    def host(_):
+        return jnp.float32(1)
+
+    def trace():  # a new function each time, so nothing is reused
+        f = quax.quaxify(lambda x: jax.pure_callback(host, RESULT, x))
+        return jax.make_jaxpr(f)(VALUES["unitful"])
+
+    first, second = trace(), trace()
+    (a,), (b,) = first.eqns, second.eqns
+
+    assert a.params["callback"] is not b.params["callback"]
+    assert a.params["callback"] == b.params["callback"]
+    assert hash(a.params["callback"]) == hash(b.params["callback"])
