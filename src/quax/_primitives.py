@@ -639,7 +639,40 @@ def optimization_barrier_value(*args: Value | ArrayLike) -> tuple[Any, ...]:
     return _bind_on_leaves(jax.lax.optimization_barrier_p, args, {})
 
 
+def _varying_axes(x: Any, /) -> frozenset[Any]:
+    """The manual mesh axes `x` already varies over (`vma`, or `mat` from 0.10)."""
+    aval = typeof(x)
+    mat = getattr(aval, "mat", None)
+    return frozenset(mat.varying if mat is not None else getattr(aval, "vma", ()))
+
+
+@register(core.pvary_p)
+def pvary_value(*args: Value | ArrayLike, axes: Any, **params: Any) -> Any:
+    """`pvary` on each array: `shard_map` marks its inputs as varying with it.
+
+    JAX decides to insert a `pvary` from the `Value`'s `aval()`, which says
+    nothing about the axes its arrays vary over, so an array that already varies
+    over some of `axes` is only marked for the rest. Unlike the primitives above,
+    `pvary` changes a hijax type, so a hijax leaf is handed to JAX as it is; a
+    hijax type that needs more registers its own rule (as `quax.examples.hijax`
+    does). `pvary` is a multiple-results primitive before JAX 0.10.
+    """
+
+    def vary(x: Any) -> Any:
+        if not _passes_through(x):
+            return x
+        new = tuple(a for a in axes if a not in _varying_axes(x))
+        if not new:
+            return x
+        out = core.pvary_p.bind(x, axes=new, **params)
+        return out[0] if core.pvary_p.multiple_results else out
+
+    result = jtu.tree_map(vary, args)
+    return list(result) if core.pvary_p.multiple_results else result[0]
+
+
 for _prim, _rule in (
+    (core.pvary_p, pvary_value),
     (jax.lax.stop_gradient_p, stop_gradient_value),
     (name_p, name_value),
     (jax.lax.copy_p, copy_value),

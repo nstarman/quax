@@ -10,6 +10,7 @@ __all__ = (
     "JAX_GE_0_11_0",
     # Features
     "ClosedJaxpr",
+    "flat_tree",
     "hi_aval",
     "jit_p",
     "is_early_inline",
@@ -274,3 +275,16 @@ if JAX_GE_0_8_0:
         info. This converter extracts that dtype and creates a proper JAX array.
         """
         return jnp.asarray(obj, dtype=obj.dtype)
+
+
+# `shard_map` passes its body and results as `FlatTree`s from JAX 0.9.2 on (in
+# `jax._src.tree_util` up to 0.10, then in `jax._src.flattree`). Below 0.9.2 it
+# used a different protocol, which Quax does not implement.
+flat_tree: Any = None
+if JAX_GE_0_9_2:
+    try:
+        from jax._src.flattree import flatten as flat_tree
+    except ImportError:  # JAX 0.9.2 to 0.10.x
+        import jax._src.tree_util as _tree_util
+
+        flat_tree = _tree_util.FlatTree.flatten  # pyright: ignore[reportAttributeAccessIssue]

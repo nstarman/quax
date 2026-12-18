@@ -1414,3 +1414,28 @@ def test_a_value_mixing_hijax_and_plain_arrays(no_tracer_leak_check, length, fn)
     _, lin = jax.linearize(loss, v)
     assert jnp.allclose(tangent, factor * 9.0)
     assert jnp.allclose(lin(t), factor * 9.0)
+def test_shard_map_inside_quaxify(no_tracer_leak_check):
+    """`quaxify` around the `shard_map`, as well as inside it."""
+    mesh = jax.make_mesh((len(jax.devices()),), ("i",))
+    spec = UnitfulArrayPspec(P("i"))
+    n = 2 * len(jax.devices())
+    x = Unitful(
+        jax.device_put(jnp.arange(float(n)), NamedSharding(mesh, P("i"))), meters
+    )
+    square = jax.jit(
+        quax.quaxify(
+            lambda v: jax.shard_map(
+                lambda a: a * a, mesh=mesh, in_specs=spec, out_specs=spec
+            )(v)
+        )
+    )
+
+    out = square(x)
+    assert out.units == ((meters, 2),)
+    assert jnp.allclose(out.array, x.array**2)
+    assert out.leaf.array.sharding.spec == P("i")
+
+    with jax.set_mesh(mesh):
+        grad = jax.grad(lambda v: quax.quaxify(jnp.sum)(square(v)).array)(x)
+    assert grad.units == PER_METER
+    assert jnp.allclose(grad.array, 2 * x.array)

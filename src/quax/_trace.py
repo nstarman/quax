@@ -12,8 +12,16 @@ import jax.tree_util as jtu
 import plum
 from jax.custom_derivatives import SymbolicZero as SZ
 from jax.interpreters.ad import Zero
+from jax.sharding import PartitionSpec
 
-from ._compat import hi_aval, JAX_GE_0_9_2, JAX_GE_0_11_0, to_ct_aval, typeof
+from ._compat import (
+    flat_tree,
+    hi_aval,
+    JAX_GE_0_9_2,
+    JAX_GE_0_11_0,
+    to_ct_aval,
+    typeof,
+)
 from ._dispatch import (
     _bind_when_dense,
     _default_process,
@@ -301,7 +309,122 @@ class _QuaxTrace(
         out_values = jtu.tree_unflatten(out_treedef, out_leaves)
         return [_QuaxTracer(self, x) for x in out_values]
 
+    def process_shard_map(
+        self, primitive: Any, fun: Any, tracers: Sequence[Any], **params: Any
+    ) -> Any:
+        """`jax.shard_map` inside `quaxify`: map each `Value` by its arrays.
+
+        A `Value` is one operand to `shard_map` but several arrays to JAX, so each
+        array gets the `Value`'s spec, and the body is run on the `Value`s rebuilt
+        from the per-device arrays. That is only right when every array is laid
+        out like the `Value` itself, which `_leaf_specs` checks.
+        """
+        if flat_tree is None:  # pragma: no cover -- needs an old JAX to reach
+            msg = "`jax.shard_map` inside `quaxify` needs JAX 0.9.2 or newer."
+            raise NotImplementedError(msg)
+        mesh = params["mesh"]
+        in_values = [self.to_value(t) for t in tracers]
+        in_leaves, in_tree = jtu.tree_flatten(in_values)
+        in_leaf_specs = _leaf_specs(in_values, params["in_specs"], mesh, "an input")
+        tag = self.tag
+        out_info: list[Any] = []
+
+        def fun_quax(*leaves: Any) -> Any:
+            values = jtu.tree_unflatten(in_tree, leaves)
+            with core.take_current_trace() as parent_trace:
+                trace = _QuaxTrace(parent_trace, tag)
+                in_tracers = [_QuaxTracer(trace, v) for v in values]
+                with core.set_current_trace(trace):
+                    ans, out_specs = fun(*in_tracers).unpack_aux()
+                    out_values = _flat_tree_vals(ans.map(trace.to_value))
+                del trace, in_tracers
+            out_leaves, out_tree = jtu.tree_flatten(out_values)
+            out_leaf_specs = _leaf_specs(out_values, out_specs, mesh, "an output")
+            out_info.append((ans.map(lambda _: None), out_tree))
+            return flat_tree(tuple(out_leaves)).with_aux(tuple(out_leaf_specs))
+
+        new_params = dict(params, in_specs=tuple(in_leaf_specs))
+        # The body's argument and result names are per `Value`; JAX now sees
+        # one per array, so drop the names rather than misattribute them.
+        if (debug_info := params.get("debug_info")) is not None:
+            new_params["debug_info"] = debug_info.with_unknown_names()
+        with core.set_current_trace(self.parent_trace):
+            out = primitive.bind(*in_leaves, subfuns=(fun_quax,), **new_params)
+        template, out_tree = out_info[-1]
+        out_values = iter(jtu.tree_unflatten(out_tree, _flat_tree_vals(out)))
+        return template.map(lambda _: _QuaxTracer(self, next(out_values)))
+
     # TODO: add other process_* rules
+
+
+def _flat_tree_vals(tree: Any, /) -> list[Any]:
+    """The values of a JAX `FlatTree`, whose accessors differ between releases."""
+    vals: list[Any] = []
+    tree.map(vals.append)
+    return vals
+
+
+def _spec_axes(entry: Any, /) -> tuple[Any, ...]:
+    """The mesh axis names in one entry of a `PartitionSpec`."""
+    if entry is None:
+        return ()
+    return tuple(entry) if isinstance(entry, tuple) else (entry,)
+
+
+def _local_shape(shape: tuple[int, ...], spec: Any, mesh: Any, /) -> tuple[int, ...]:
+    """The per-device shape of an array of `shape` split by `spec` over `mesh`."""
+    sizes = dict(mesh.shape)
+    out = list(shape)
+    for i, entry in enumerate(tuple(spec)[: len(shape)]):
+        for name in _spec_axes(entry):
+            out[i] //= sizes[name]
+    return tuple(out)
+
+
+_SHARD_MAP_LAYOUT: Final = (
+    "`jax.shard_map` inside `quaxify` cannot split {where} of type {cls} by "
+    "{spec}: {why}. Quax gives each array of a `quax.Value` the `Value`'s spec, "
+    "which is only right for an array laid out like the `Value` itself. Use a "
+    "replicated spec (`P()`) for it, or call `quaxify` inside the `shard_map` body."
+)
+
+
+def _leaf_specs(values: Sequence[Any], specs: Any, mesh: Any, where: str) -> list[Any]:
+    """One `shard_map` spec per array of `values`, from one spec per value.
+
+    An array of a `Value`'s own shape takes the `Value`'s spec; any other array
+    (a LoRA factor, say) can only be replicated, so the `Value`'s spec must be
+    too. A `Value` whose shape is not its arrays' (`Zero` keeps its shape as a
+    static field) would keep the global shape inside the body, so it too must be
+    replicated.
+    """
+    out: list[Any] = []
+    for value, spec in zip(values, specs, strict=True):
+        leaves = jtu.tree_leaves(value)
+        if type(value) is _DenseArrayValue or not isinstance(spec, PartitionSpec):
+            # A hijax spec (`HiPspec`) is the hijax type's to interpret.
+            out.extend([spec] * len(leaves))
+            continue
+        shape = tuple(value.aval().shape)
+        replicated = all(not _spec_axes(e) for e in tuple(spec))
+        if not replicated:
+            if _local_shape(shape, spec, mesh) != shape and not leaves:
+                why = "it has no arrays, so its shape cannot follow the split"
+                raise NotImplementedError(
+                    _SHARD_MAP_LAYOUT.format(
+                        where=where, cls=type(value).__name__, spec=spec, why=why
+                    )
+                )
+            for leaf in leaves:
+                if (leaf_shape := tuple(typeof(leaf).shape)) != shape:
+                    why = f"it holds an array of shape {leaf_shape}, not {shape}"
+                    raise NotImplementedError(
+                        _SHARD_MAP_LAYOUT.format(
+                            where=where, cls=type(value).__name__, spec=spec, why=why
+                        )
+                    )
+        out.extend([spec] * len(leaves))
+    return out
 
 
 class _held_trace:  # noqa: N801
