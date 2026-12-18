@@ -1417,6 +1417,91 @@ def test_a_value_mixing_hijax_and_plain_arrays(no_tracer_leak_check, length, fn)
     assert jnp.allclose(lin(t), factor * 9.0)
 
 
+_ALL = len(jax.devices())
+
+
+@pytest.mark.parametrize(
+    ("name", "body", "out_spec", "expected"),
+    [
+        (
+            "psum",
+            lambda a: jax.lax.psum(a, "i"),
+            P(),
+            lambda x: x.reshape(_ALL, -1).sum(0),
+        ),
+        (
+            "pmax",
+            lambda a: jax.lax.pmax(a, "i"),
+            P(),
+            lambda x: x.reshape(_ALL, -1).max(0),
+        ),
+        (
+            "pmin",
+            lambda a: jax.lax.pmin(a, "i"),
+            P(),
+            lambda x: x.reshape(_ALL, -1).min(0),
+        ),
+        (
+            "ppermute",
+            lambda a: jax.lax.ppermute(
+                a, "i", [(i, (i + 1) % _ALL) for i in range(_ALL)]
+            ),
+            P("i"),
+            lambda x: jnp.roll(x.reshape(_ALL, -1), 1, axis=0).reshape(-1),
+        ),
+        (
+            "all_gather",
+            lambda a: jax.lax.all_gather(a, "i", tiled=True),
+            P("i"),
+            lambda x: jnp.tile(x, _ALL),
+        ),
+        (
+            "psum_scatter",
+            lambda a: jax.lax.psum_scatter(a, "i", tiled=True),
+            P("i"),
+            lambda x: x.reshape(_ALL, -1).sum(0),
+        ),
+    ],
+    ids=lambda v: v if isinstance(v, str) else "",
+)
+def test_a_collective_keeps_the_units(
+    no_tracer_leak_check, name, body, out_spec, expected
+):
+    """`psum` and the other collectives move values of one quantity: same units."""
+    mesh = jax.make_mesh((_ALL,), ("i",), axis_types=(AxisType.Auto,))
+    arr = jnp.arange(float(2 * _ALL * _ALL))
+    f = quax.quaxify(
+        lambda v: jax.shard_map(body, mesh=mesh, in_specs=P("i"), out_specs=out_spec)(v)
+    )
+
+    out = jax.jit(f)(Unitful(arr, meters))
+
+    assert out.units == METERS
+    assert jnp.allclose(out.array, expected(arr))
+
+
+def test_grad_through_psum(no_tracer_leak_check):
+    # The square is outside the `shard_map`: a hijax residual of a product
+    # inside a `shard_map` whose result is `psum`med makes JAX 0.12.1 report a
+    # leaked tracer under `JAX_CHECK_TRACER_LEAKS`, also without Quax (#328).
+    mesh = jax.make_mesh((_ALL,), ("i",), axis_types=(AxisType.Auto,))
+    total = quax.quaxify(
+        lambda v: jax.shard_map(
+            lambda a: jax.lax.psum(a, "i"), mesh=mesh, in_specs=P("i"), out_specs=P()
+        )(v)
+    )
+    x = Unitful(jnp.arange(float(2 * _ALL)), meters)
+
+    def loss(v):
+        return quax.quaxify(lambda y: jnp.sum(y * y))(total(v)).array
+
+    grad = jax.jit(jax.grad(loss))(x)
+
+    expected = jnp.tile(2 * x.array.reshape(_ALL, -1).sum(0), _ALL)
+    assert grad.units == PER_METER
+    assert jnp.allclose(grad.array, expected)
+
+
 def test_shard_map_inside_quaxify(no_tracer_leak_check):
     """`quaxify` around the `shard_map`, as well as inside it."""
     mesh = jax.make_mesh((len(jax.devices()),), ("i",))

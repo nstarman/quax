@@ -1174,6 +1174,17 @@ def pcast_varying(x: Any, axes: frozenset, /) -> Any:
     return jax.lax.pcast(x, names, to="varying")
 
 
+def collective(primitive: Any, q: UnitfulArray, /, **params: Any) -> UnitfulArray:
+    """A `shard_map` collective (`psum`, `all_gather`, ...) on a unitful array.
+
+    Every collective here combines or moves values of one quantity, so the units
+    are unchanged: it is bound on the plain array, between `unwrap` and `wrap`,
+    and JAX's own rules for it (autodiff, batching, varying axes) apply.
+    """
+    units = jax.typeof(q).units
+    return wrap(primitive.bind(unwrap(q), **params), units)
+
+
 def int_pow(q: UnitfulArray, y: int, /) -> UnitfulArray:
     """Raise a unitful array to a static integer power."""
     return IntPow(jax.typeof(q), y)(q)
