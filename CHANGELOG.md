@@ -144,10 +144,14 @@ From a pre-release audit of the primitives Quax has no rule for
   `jax.custom_batching.custom_vmap` work inside `quaxify`; they used to
   materialise every `Value`. Each is bound again with quaxified functions, so
   the implicit derivative of a linear solve, and the custom batching rule of a
-  `custom_vmap` function under a `jax.vmap` outside `quaxify`, are kept. A
-  solution whose arrays differ from the right-hand side's, or a hijax operand
-  (which JAX cannot type in `custom_linear_solve` under `jit`), calls the
-  quaxified `solve` directly instead
+  `custom_vmap` function under a `jax.vmap` outside `quaxify`, are kept. If
+  `solve`, `matvec`, `vecmat` or `transpose_solve` returns arrays of other
+  shapes or dtypes than the right-hand side's, or an operand is hijax (which
+  JAX cannot type in `custom_linear_solve` under `jit`), the quaxified `solve`
+  is called directly instead: the same values, but differentiated through the
+  solver, so an iterative solver (a `while_loop`) then has no reverse mode. A
+  `Value` that is only partly batched (one LoRA factor, say) is broadcast so
+  that the `custom_vmap` rule sees all of its arrays batched
   ([#326](https://github.com/nstarman/quax/pull/326)).
 
 ### hijax fixes and limits

@@ -1,10 +1,13 @@
 """`lax.custom_linear_solve` and `custom_vmap` *inside* `quaxify`."""
 
+import equinox as eqx
 import jax
 import jax.numpy as jnp
 import pytest
+from jax.sharding import AxisType, PartitionSpec as P
 
 import quax
+from quax.examples.lora import LoraArray
 from quax.examples.unitful import meters, seconds, Unitful
 
 
@@ -49,6 +52,32 @@ def test_the_solution_may_have_other_metadata():
 
     assert x.units == {meters: 1, seconds: -1}
     assert jnp.allclose(x.array, jnp.array([1.0, 2.0]))
+
+
+def _rough_solve(v, k):
+    """`k x = v` with a solver that ignores `k`, so only the implicit derivative
+    with respect to `k` is non-zero: differentiating through the solver gives 0.
+    """
+    return jax.lax.custom_linear_solve(
+        lambda t: k * t, v, lambda mv, r: r * 0.5, lambda mv, r: r * 0.5
+    )
+
+
+@pytest.mark.parametrize("weak", [False, True], ids=["strong", "weak"])
+@pytest.mark.parametrize("jit", [False, True], ids=["eager", "jit"])
+def test_grad_uses_the_implicit_derivative(jit, weak):
+    """A weak-typed `b` must not fall back to differentiating the solver."""
+
+    def loss(k):
+        arr = jnp.add(3.0, 0.0) if weak else jnp.ones(()) * 3.0
+        return quax.quaxify(_rough_solve)(Unitful(arr, meters), k).array
+
+    grad = (jax.jit(jax.grad(loss)) if jit else jax.grad(loss))(1.5)
+
+    # The implicit rule gives dx/dk = -solve(dA/dk x) = -0.5 * (0.5 * 3) = -0.75,
+    # as for plain arrays; differentiating through the solver would give 0.
+    assert jnp.allclose(grad, jax.grad(lambda k: _rough_solve(3.0, k))(1.5))
+    assert jnp.allclose(grad, -0.75)
 
 
 @pytest.mark.parametrize("jit", [False, True], ids=["eager", "jit"])
@@ -106,7 +135,56 @@ def test_vmap_outside_quaxify_runs_the_custom_rule():
     assert jnp.array_equal(out.array, jnp.arange(6.0).reshape(3, 2) ** 2)
 
 
+def test_the_solve_is_still_custom_inside_shard_map():
+    mesh = jax.make_mesh((len(jax.devices()),), ("i",), axis_types=(AxisType.Auto,))
+    f = jax.jit(
+        jax.shard_map(
+            lambda a: quax.quaxify(_solve)(Unitful(a, meters)).array,
+            mesh=mesh,
+            in_specs=P("i"),
+            out_specs=P("i"),
+        )
+    )
+    arr = jnp.arange(2.0 * len(jax.devices()))
+
+    assert "custom_linear_solve" in str(jax.make_jaxpr(f)(arr))
+    assert jnp.allclose(f(arr), arr / 2)
+
+
+@jax.custom_batching.custom_vmap
+def _row_sums(v):
+    return v @ jnp.ones(4)
+
+
+@_row_sums.def_vmap
+def _row_sums_rule(axis_size, in_batched, v):
+    out = jax.vmap(lambda w: w @ jnp.ones(4))(v) if in_batched[0] else _row_sums(v)
+    return out, in_batched[0]
+
+
+def test_custom_vmap_with_a_partly_batched_value():
+    """Only a LoRA factor is batched: the rule sees every array batched."""
+    lora = LoraArray(jnp.ones((3, 4)), rank=2, key=jax.random.key(0))
+    lora = eqx.tree_at(lambda x: x.b, lora, jnp.ones_like(lora.b))
+    a = jnp.stack([lora.a, 2 * lora.a])
+    batched = eqx.tree_at(lambda x: x.a, lora, a)
+    axes = eqx.tree_at(
+        lambda x: x.a,
+        jax.tree.map(lambda _: None, lora),
+        0,
+        is_leaf=lambda x: x is None,
+    )
+
+    out = jax.vmap(quax.quaxify(_row_sums), in_axes=(axes,))(batched)
+
+    for i in range(2):
+        one = quax.quaxify(_row_sums)(eqx.tree_at(lambda x: x.a, lora, a[i]))
+        assert jnp.allclose(out[i], one)
+
+
 def test_jvp_through_custom_vmap():
+    """`jvp` differentiates the body; JAX does not use the batching rule for it."""
+
     def f(arr):
         return quax.quaxify(_square)(Unitful(arr, meters)).array
 

@@ -18,6 +18,7 @@ from jaxtyping import ArrayLike
 
 from ._compat import (
     ClosedJaxpr,
+    example_of,
     hi_aval,
     is_early_inline,
     JAX_GE_0_12_1,
@@ -691,7 +692,7 @@ def _example_of(aval: Any, /) -> Any:
     """An argument of type `aval` to trace with: a hijax zero, or a shape."""
     if getattr(aval, "is_high", False):
         return aval.vspace_zero()
-    return jax.ShapeDtypeStruct(aval.shape, aval.dtype)
+    return example_of(aval)
 
 
 def _quaxify_jaxpr(jaxpr: ClosedJaxpr, consts: Any, ins: Any) -> tuple[Any, ...]:
@@ -723,12 +724,17 @@ def _quaxify_jaxpr(jaxpr: ClosedJaxpr, consts: Any, ins: Any) -> tuple[Any, ...]
 
 
 def _leaf_avals(values: Any, /) -> list[Any]:
-    return [
-        typeof(x)
-        if not isinstance(x, jax.ShapeDtypeStruct)
-        else core.ShapedArray(x.shape, x.dtype)
-        for x in jtu.tree_leaves(values)
-    ]
+    """The shape and dtype of each array of `values`, or its type if hijax.
+
+    `weak_type` and the manual axes an array varies over are left out: neither
+    changes the vector space, and the traced examples do not carry them.
+    """
+    out: list[Any] = []
+    for x in jtu.tree_leaves(values):
+        aval = x if isinstance(x, jax.ShapeDtypeStruct) else typeof(x)
+        is_high = getattr(aval, "is_high", False)
+        out.append(aval if is_high else (tuple(aval.shape), aval.dtype))
+    return out
 
 
 @register(jax.lax.linear_solve_p)
@@ -811,7 +817,8 @@ def custom_vmap_quax(
 
     Builds the same `custom_vmap` function one level down, over the arrays of
     each `Value`: its body is the quaxified original, and its batching rule
-    rebuilds the `Value`s, marks one batched if any of its arrays is, runs the
+    rebuilds the `Value`s, marks one batched if any of its arrays is (and
+    broadcasts its other arrays along the batch axis), runs the
     original rule under `quaxify`, and marks each output array batched as its
     `Value` is. So `jax.vmap` outside `quaxify` still uses the custom rule.
     """
@@ -828,11 +835,18 @@ def custom_vmap_quax(
         return out_leaves
 
     def batch_rule(axis_size: int, in_batched: list[bool], *flat: Any) -> Any:
-        values = jtu.tree_unflatten(values_tree, flat)
-        flags, i = [], 0
+        # A `Value` is batched if any of its arrays is; its other arrays are
+        # then broadcast along the batch axis, so that all of them carry it.
+        flat_list, flags, i = list(flat), [], 0
         for n in counts:
-            flags.append(any(in_batched[i : i + n]))
+            batched = any(in_batched[i : i + n])
+            flags.append(batched)
+            for j in range(i, i + n) if batched else ():
+                if not in_batched[j]:
+                    x = flat_list[j]
+                    flat_list[j] = jnp.broadcast_to(x, (axis_size, *jnp.shape(x)))
             i += n
+        values = jtu.tree_unflatten(values_tree, flat_list)
         all_batched = jtu.tree_unflatten(in_tree, flags)
 
         def run(*vals: Any) -> Any:
