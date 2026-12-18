@@ -1414,6 +1414,8 @@ def test_a_value_mixing_hijax_and_plain_arrays(no_tracer_leak_check, length, fn)
     _, lin = jax.linearize(loss, v)
     assert jnp.allclose(tangent, factor * 9.0)
     assert jnp.allclose(lin(t), factor * 9.0)
+
+
 def test_shard_map_inside_quaxify(no_tracer_leak_check):
     """`quaxify` around the `shard_map`, as well as inside it."""
     mesh = jax.make_mesh((len(jax.devices()),), ("i",))
