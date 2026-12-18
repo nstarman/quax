@@ -19,8 +19,11 @@ from ._compat import (
     hi_aval,
     JAX_GE_0_9_2,
     JAX_GE_0_11_0,
+    manual_axes,
     to_ct_aval,
     typeof,
+    varying_axes,
+    with_varying,
 )
 from ._dispatch import (
     _bind_when_dense,
@@ -73,6 +76,8 @@ class _QuaxTracer(core.Tracer):
             # under the parent trace, which is where the value's leaves live.
             with core.set_current_trace(trace.parent_trace):
                 self._cached_aval = type(value).aval(value)
+            if manual_axes():
+                self._cached_aval = _with_leaf_varying(self._cached_aval, value)
 
     @property
     def aval(self) -> core.AbstractValue:  # pyright: ignore[reportIncompatibleVariableOverride]
@@ -355,6 +360,28 @@ class _QuaxTrace(
         return template.map(lambda _: _QuaxTracer(self, next(out_values)))
 
     # TODO: add other process_* rules
+
+
+def _with_leaf_varying(aval: Any, value: Value, /) -> Any:
+    """`aval`, marked as varying over the manual axes any array of `value` does.
+
+    Inside `shard_map`, JAX reads which mesh axes an operand varies over from its
+    aval, and inserts `pvary` on the others so that they agree. A `Value`'s
+    `aval()` is written without a mesh in mind, so the axes are read off its
+    arrays instead; otherwise JAX would leave, say, a replicated scalar invariant
+    beside a split `Value`, and the `Value`'s rule would multiply mismatched
+    arrays.
+    """
+    axes = frozenset().union(
+        *(varying_axes(typeof(x)) for x in jtu.tree_leaves(value) if _is_arraylike(x))
+    )
+    if not axes or axes <= varying_axes(aval):
+        return aval
+    return with_varying(aval, axes | varying_axes(aval))
+
+
+def _is_arraylike(x: Any, /) -> bool:
+    return eqx.is_array(x) or isinstance(x, core.Tracer) or hi_aval(x) is not None
 
 
 def _flat_tree_vals(tree: Any, /) -> list[Any]:

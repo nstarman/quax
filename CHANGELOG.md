@@ -128,8 +128,14 @@ From a pre-release audit of the primitives Quax has no rule for
   arrays. A `Value` whose arrays are not laid out like itself (a `LoraArray`'s
   factors, a `Zero` with no arrays) can only be replicated (`P()`); split, it
   raises `NotImplementedError` naming the type. `pvary`, which `shard_map`
-  inserts on its inputs, keeps a `Value`'s type too
-  ([#324](https://github.com/nstarman/quax/pull/324)).
+  inserts on its inputs, keeps a `Value`'s type too, and a `Value` built from a
+  split operand counts as varying over the mesh axes, so a replicated array, a
+  Python scalar or a `scan` carry that meets it is marked as varying as well.
+  Use a mesh whose axes are `AxisType.Auto`: a `quax.Value`'s `aval()` carries no
+  sharding, so with `Explicit` axes JAX rejects any `Value` that is not a hijax
+  type. The body sees one device's shapes, so a `Value` whose type fixes its
+  shape (a static `shape` field, say) fails inside the body with JAX's shape
+  error ([#324](https://github.com/nstarman/quax/pull/324)).
 
 ### hijax fixes and limits
 

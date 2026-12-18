@@ -24,6 +24,7 @@ from ._compat import (
     scan_bind_params,
     typeof,
     unpack_scan_args,
+    varying_axes,
 )
 from ._dispatch import _bind_dense_directly, _caches_of_dispatch, register
 from ._quaxify import _Quaxify, quaxify
@@ -369,16 +370,19 @@ _scan_quax_cache: dict[tuple, tuple] = {}
 def _scan_step_type(x: Any, length: int) -> Any:
     """The type of one step of the scanned-over input `x`: the body's view of it.
 
-    A plain array gives a `ShapeDtypeStruct` of its shape without the leading
-    axis. A hijax value cannot: that would drop its type, so the body would be
-    traced on the low-level array and miss the rules registered for the type.
+    A plain array gives its aval without the leading axis, which keeps the
+    manual mesh axes it varies over inside `shard_map`. A hijax value cannot:
+    that would drop its type, so the body would be traced on the low-level
+    array and miss the rules registered for the type.
     Instead ask the type itself for its per-step type (the same `dec_rank` that
     `lax.scan` uses).
     """
     aval = typeof(x)
     if getattr(aval, "is_high", False):
         return core.mapped_leading_aval(length, aval)  # a HiType
-    return jax.ShapeDtypeStruct(x.shape[1:], x.dtype)
+    # The aval rather than a `ShapeDtypeStruct`, which would drop the manual
+    # mesh axes `x` varies over inside `shard_map`.
+    return core.mapped_aval(length, 0, aval)
 
 
 @register(jax.lax.scan_p)
@@ -423,7 +427,7 @@ def scan_quax(*args: ArrayValue | ArrayLike, jaxpr, **kwargs: Any) -> Any:
         # than a concrete `x[0]` keeps this valid when the scan length is 0,
         # which `x[0]` would index out of bounds.
         xs_slices = [
-            s if isinstance(s, jax.ShapeDtypeStruct) else s.vspace_zero() for s in steps
+            s.vspace_zero() if getattr(s, "is_high", False) else s for s in steps
         ]
         trace_in = (*consts_flat, *carry_flat, *xs_slices)
         fn = core.jaxpr_as_fun(jaxpr)
@@ -639,13 +643,6 @@ def optimization_barrier_value(*args: Value | ArrayLike) -> tuple[Any, ...]:
     return _bind_on_leaves(jax.lax.optimization_barrier_p, args, {})
 
 
-def _varying_axes(x: Any, /) -> frozenset[Any]:
-    """The manual mesh axes `x` already varies over (`vma`, or `mat` from 0.10)."""
-    aval = typeof(x)
-    mat = getattr(aval, "mat", None)
-    return frozenset(mat.varying if mat is not None else getattr(aval, "vma", ()))
-
-
 @register(core.pvary_p)
 def pvary_value(*args: Value | ArrayLike, axes: Any, **params: Any) -> Any:
     """`pvary` on each array: `shard_map` marks its inputs as varying with it.
@@ -659,9 +656,11 @@ def pvary_value(*args: Value | ArrayLike, axes: Any, **params: Any) -> Any:
     """
 
     def vary(x: Any) -> Any:
-        if not _passes_through(x):
+        # A Python scalar (JAX hands literals over as `TypedFloat` and friends)
+        # is invariant too, and must be marked or it meets a varying array.
+        if not (_passes_through(x) or isinstance(x, (int, float, complex))):
             return x
-        new = tuple(a for a in axes if a not in _varying_axes(x))
+        new = tuple(a for a in axes if a not in varying_axes(typeof(x)))
         if not new:
             return x
         out = core.pvary_p.bind(x, axes=new, **params)

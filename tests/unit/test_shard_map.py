@@ -133,3 +133,43 @@ def test_a_zero_cannot_be_split(mesh):
 
     with pytest.raises(NotImplementedError, match="it has no arrays"):
         f(Zero((N,), jnp.float32))
+
+
+# A `Value` built from a split operand varies over the mesh axis, so JAX must
+# mark an invariant operand that meets it (a replicated array, a Python scalar,
+# a `scan` carry) as varying too.
+@pytest.mark.parametrize("jit", [False, True], ids=["eager", "jit"])
+def test_a_value_times_a_replicated_array(mesh, jit):
+    x = Unitful(_shard(mesh, jnp.arange(float(N))), meters)
+    f = quax.quaxify(_shard_map(mesh, lambda a, b: a * b, (P("i"), P()), P("i")))
+
+    out = (jax.jit(f) if jit else f)(x, jnp.float32(2.0))
+
+    assert out.units == {meters: 1}
+    assert jnp.array_equal(out.array, 2 * jnp.arange(float(N)))
+
+
+@pytest.mark.parametrize("jit", [False, True], ids=["eager", "jit"])
+def test_a_value_times_a_python_scalar(mesh, jit):
+    x = Unitful(_shard(mesh, jnp.arange(float(N))), meters)
+    f = quax.quaxify(_shard_map(mesh, lambda a: a * 2.0))
+
+    out = (jax.jit(f) if jit else f)(x)
+
+    assert out.units == {meters: 1}
+    assert jnp.array_equal(out.array, 2 * jnp.arange(float(N)))
+
+
+@pytest.mark.parametrize("jit", [False, True], ids=["eager", "jit"])
+def test_scan_over_a_split_value(mesh, jit):
+    def body(c, xs):
+        return jax.lax.scan(lambda c, xi: (c + c, xi * 2.0), c, xs)[1]
+
+    c = Unitful(jnp.float32(1.0), meters)
+    x = Unitful(_shard(mesh, jnp.arange(float(N))), meters)
+    f = quax.quaxify(_shard_map(mesh, body, (P(), P("i")), P("i")))
+
+    out = (jax.jit(f) if jit else f)(c, x)
+
+    assert out.units == {meters: 1}
+    assert jnp.array_equal(out.array, 2 * jnp.arange(float(N)))
