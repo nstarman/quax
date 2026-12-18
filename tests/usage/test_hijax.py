@@ -14,6 +14,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from jax.ad_checkpoint import checkpoint_name
 from jax.sharding import AxisType, NamedSharding, PartitionSpec as P
 from packaging.version import Version
 
@@ -1292,3 +1293,124 @@ def test_a_rejected_carry_is_not_cached(no_tracer_leak_check, length):
     for _ in range(2):
         with pytest.raises(TypeError, match="carry changed its hijax type"):
             f(length)
+
+
+# ---------------------------------------------------------------------------
+# Primitives that return their operands unchanged
+# ---------------------------------------------------------------------------
+# JAX has no rule to lower `stop_gradient` or `name` (`checkpoint_name`) on a
+# hijax value under `jit` (nor `optimization_barrier` or `copy` before 0.12.1),
+# so Quax binds them through the hijax type's own lowering.
+
+_IDENTITIES = {
+    "stop_gradient": jax.lax.stop_gradient,
+    "optimization_barrier": lambda v: jax.lax.optimization_barrier((v, 2.0))[0],
+    "checkpoint_name": lambda v: checkpoint_name(v, "a"),
+    "copy": lambda v: jnp.array(v, copy=True),
+}
+
+
+@pytest.mark.parametrize("fn", _IDENTITIES.values(), ids=_IDENTITIES)
+@pytest.mark.parametrize("jit", [False, True], ids=["eager", "jit"])
+def test_value_preserving_primitive_keeps_the_type(
+    no_tracer_leak_check, length, fn, jit
+):
+    f = quax.quaxify(fn)
+    out = (jax.jit(f) if jit else f)(length)
+
+    assert isinstance(out, Unitful)
+    assert out.units == METERS
+    assert jnp.array_equal(out.array, length.array)
+
+
+@pytest.mark.parametrize("fn", _IDENTITIES.values(), ids=_IDENTITIES)
+@pytest.mark.parametrize("jit", [False, True], ids=["eager", "jit"])
+def test_grad_through_a_value_preserving_primitive(
+    no_tracer_leak_check, length, fn, jit
+):
+    """`stop_gradient` drops its factor's contribution; the others keep it."""
+
+    def loss(v):
+        return quax.quaxify(lambda a: jnp.sum(fn(a) * a))(v).array
+
+    grad = (jax.jit(jax.grad(loss)) if jit else jax.grad(loss))(length)
+
+    factor = 1.0 if fn is jax.lax.stop_gradient else 2.0
+    assert grad.units == PER_METER
+    assert jnp.allclose(grad.array, factor * length.array)
+
+
+@pytest.mark.parametrize("fn", _IDENTITIES.values(), ids=_IDENTITIES)
+def test_jvp_and_linearize_through_a_value_preserving_primitive(length, fn):
+    def loss(v):
+        return quax.quaxify(lambda a: jnp.sum(fn(a) * a))(v).array
+
+    factor = 1.0 if fn is jax.lax.stop_gradient else 2.0
+    want = factor * jnp.sum(length.array**2)
+    _, jvp_out = jax.jvp(loss, (length,), (length,))
+    _, lin = jax.linearize(loss, length)
+
+    assert jnp.allclose(jvp_out, want)
+    assert jnp.allclose(lin(length), want)
+
+
+@pytest.mark.parametrize("fn", _IDENTITIES.values(), ids=_IDENTITIES)
+def test_vmap_of_a_value_preserving_primitive(fn):
+    xs = Unitful(jnp.arange(6.0).reshape(3, 2), meters)
+
+    out = jax.vmap(quax.quaxify(fn), in_axes=MAPPED, out_axes=MAPPED, axis_size=3)(xs)
+
+    assert out.units == METERS
+    assert jnp.array_equal(out.array, xs.array)
+
+
+def test_checkpoint_name_policy_on_a_hijax_value(no_tracer_leak_check, length):
+    """A name-based policy runs and gives the right gradient on a hijax value.
+
+    The policy does not see the name of a hijax array (JAX applies it inside
+    the lowered bind), so this checks the values only, not what is saved.
+    """
+    policy = jax.checkpoint_policies.save_only_these_names("sq")
+
+    def body(a):
+        return checkpoint_name(a * a, "sq") * a
+
+    def loss(v):
+        f = quax.quaxify(jax.checkpoint(body, policy=policy))
+        return quax.quaxify(jnp.sum)(f(v)).array
+
+    grad = jax.jit(jax.grad(loss))(length)
+
+    assert grad.units == PER_METER
+    assert jnp.allclose(grad.array, 3 * length.array**2)
+
+
+class _HiAndPlain(quax.Value):
+    """A `Value` with a hijax leaf beside a plain one and an integer one."""
+
+    hi: Unitful
+    plain: jax.Array
+    count: jax.Array
+
+    def aval(self):
+        return jax.core.ShapedArray(self.plain.shape, self.plain.dtype)
+
+    def materialise(self):
+        raise ValueError("refuses")
+
+
+@pytest.mark.parametrize("fn", _IDENTITIES.values(), ids=_IDENTITIES)
+def test_a_value_mixing_hijax_and_plain_arrays(no_tracer_leak_check, length, fn):
+    """Only the hijax array goes through its type's lowering."""
+    v = _HiAndPlain(length, jnp.ones(3), jnp.arange(3))
+
+    def loss(w):
+        out = quax.quaxify(fn)(w)
+        return jnp.sum(out.plain) + jnp.sum(out.hi.array)
+
+    t = _HiAndPlain(length, jnp.ones(3), np.zeros(3, jax.dtypes.float0))
+    factor = 0.0 if fn is jax.lax.stop_gradient else 1.0
+    _, tangent = jax.jvp(loss, (v,), (t,))
+    _, lin = jax.linearize(loss, v)
+    assert jnp.allclose(tangent, factor * 9.0)
+    assert jnp.allclose(lin(t), factor * 9.0)

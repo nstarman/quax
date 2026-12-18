@@ -301,3 +301,105 @@ def add_any_array_hivalue(x: ArrayLike, y: HiValue, /) -> Any:
 _bind_dense_directly(
     add_jaxvals_p, add_any_hivalue_hivalue, add_any_hivalue_array, add_any_array_hivalue
 )
+
+
+# ---------------------------------------------------------------------------
+# Value-preserving primitives on a hijax value
+# ---------------------------------------------------------------------------
+
+
+class _LoweredBind(HiPrim):  # pyright: ignore[reportGeneralTypeIssues, reportUntypedBaseClass]
+    """Bind a value-preserving primitive through a hijax type's own lowering.
+
+    `stop_gradient`, `optimization_barrier`, `name` (`checkpoint_name`) and
+    `copy` each return their operands unchanged. JAX binds them on a hijax value
+    eagerly, but has no rule to lower one under `jit` for some of them
+    (`stop_gradient` and `name` up to at least JAX 0.12.1, and the other two
+    before 0.12.1). As a hi primitive, this one is lowered by `expand`, which
+    takes each operand apart with `HiType.lower_val`, binds the primitive on
+    the plain arrays and builds the operands back with `HiType.raise_val`.
+
+    Its derivative is the identity, except for `stop_gradient`'s, which is zero.
+    """
+
+    def __init__(
+        self, primitive: jexc.Primitive, avals: Sequence[Any], params: Any
+    ) -> None:
+        self.in_avals = tuple(avals)
+        self.out_aval = tuple(avals)
+        self.params = {
+            "primitive": primitive,
+            "primitive_params": tuple(sorted(dict(params).items())),
+        }
+        super().__init__()
+
+    def _again(self, args: Sequence[Any]) -> Any:
+        """This primitive on `args`, whose types may differ (tangents, batches)."""
+        return _LoweredBind(
+            self.primitive,  # pyright: ignore[reportAttributeAccessIssue]
+            [jax.typeof(a) for a in args],
+            self.primitive_params,  # pyright: ignore[reportAttributeAccessIssue]
+        )(*args)
+
+    @property
+    def _stops_gradient(self) -> bool:
+        return self.primitive is jax.lax.stop_gradient_p  # pyright: ignore[reportAttributeAccessIssue]
+
+    def expand(self, *args: Any) -> tuple[Any, ...]:
+        prim = self.primitive  # pyright: ignore[reportAttributeAccessIssue]
+        params = dict(self.primitive_params)  # pyright: ignore[reportAttributeAccessIssue]
+        lo = [ty.lower_val(x) for ty, x in zip(self.in_avals, args, strict=True)]
+        flat = [x for xs in lo for x in xs]
+        if prim.multiple_results:
+            out = iter(prim.bind(*flat, **params))
+        else:
+            out = iter([prim.bind(x, **params) for x in flat])
+        return tuple(
+            ty.raise_val(*[next(out) for _ in xs])
+            for ty, xs in zip(self.in_avals, lo, strict=True)
+        )
+
+    def _zero_tangents(self) -> tuple[Any, ...]:
+        return tuple(_zero_of(ty.to_tangent_aval()) for ty in self.out_aval)
+
+    def jvp(self, primals: Any, tangents: Any) -> Any:
+        if self._stops_gradient:
+            return self(*primals), self._zero_tangents()
+        return self(*primals), self._again([instantiate_zeros(t) for t in tangents])
+
+    def vjp_fwd(self, nzs_in: Any, *primals: Any) -> Any:
+        return self(*primals), None
+
+    def vjp_bwd_retval(self, res: Any, g: Any) -> Any:
+        if self._stops_gradient:
+            return (None,) * len(self.in_avals)  # no cotangent reaches the input
+        return tuple(instantiate_zeros(x) for x in g)
+
+    def lin(self, nzs_in: Any, *primals: Any) -> Any:
+        return self(*primals), ()
+
+    def linearized(self, residuals: Any, *tangents: Any) -> Any:
+        if self._stops_gradient:
+            return self._zero_tangents()
+        return self._again([instantiate_zeros(t) for t in tangents])
+
+    def transpose(self, out_ct: Any, *maybe_accums: Any) -> None:
+        self.vjp_bwd(None, out_ct, *maybe_accums)
+
+    def batch(self, axis_data: Any, args: Any, dims: Any) -> Any:
+        return self._again(args), dims
+
+
+def _zero_of(aval: Any, /) -> Any:
+    """A zero of `aval`: the hijax type's own, or a plain array's."""
+    if getattr(aval, "is_high", False):
+        return aval.vspace_zero()
+    return jax.numpy.zeros(aval.shape, aval.dtype)
+
+
+def _bind_lowered(
+    primitive: jexc.Primitive, args: Sequence[Any], params: dict[str, Any], /
+) -> list[Any]:
+    """Bind a value-preserving `primitive` on `args`, some of which are hijax."""
+    prim = _LoweredBind(primitive, [jax.typeof(a) for a in args], params)
+    return list(prim(*args))

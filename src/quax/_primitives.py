@@ -5,11 +5,13 @@ __all__ = ()
 import weakref
 from typing import Any, Final, no_type_check
 
+import equinox as eqx
 import jax
 import jax._src.core as core
 import jax.extend.core as jexc
+import jax.numpy as jnp
 import jax.tree_util as jtu
-from jax._src.ad_checkpoint import remat_p
+from jax._src.ad_checkpoint import name_p, remat_p
 from jax._src.interpreters import partial_eval as pe
 from jaxtyping import ArrayLike
 
@@ -25,7 +27,7 @@ from ._compat import (
 )
 from ._dispatch import _bind_dense_directly, _caches_of_dispatch, register
 from ._quaxify import _Quaxify, quaxify
-from ._values import _is_value, _make_cache_finalizer, ArrayValue
+from ._values import _is_value, _make_cache_finalizer, ArrayValue, Value
 
 
 # Cache for jit_quax: maps (id(jaxpr), treedef) -> (jaxpr_wref, jitted_fn).
@@ -540,3 +542,108 @@ def remat_quax(
 
 # Its all-dense case binds `remat_p` as is.
 _bind_dense_directly(remat_p, remat_quax)
+
+
+# ---------------------------------------------------------------------------
+# Primitives that return their operands unchanged
+# ---------------------------------------------------------------------------
+#
+# `lax.stop_gradient`, `lax.optimization_barrier`, `checkpoint_name` (`name_p`)
+# and a copy (`copy_p`) each return values equal to their operands. For a
+# `Value` that means binding the primitive on each of its arrays and keeping the
+# `Value` around them: materialising, which is what a primitive with no rule
+# does, would throw away the type (or fail, for one that refuses to
+# materialise, such as `LoraArray` or a `HiValue`).
+
+
+def _passes_through(x: Any, /) -> bool:
+    """Whether `x` is a leaf the primitive should be bound on: an array."""
+    return eqx.is_array(x) or hi_aval(x) is not None
+
+
+def _bind_on_leaves(
+    primitive: jexc.Primitive, args: tuple[Any, ...], params: dict[str, Any]
+) -> tuple[Any, ...]:
+    """Bind a value-preserving `primitive` on every array in `args`.
+
+    Returns `args` with each array replaced by the primitive's result, so every
+    `Value` keeps its type and its static fields. A hijax leaf cannot simply have
+    the primitive bound on it: JAX gives these primitives no rule to lower a hijax
+    operand under `jit`. It goes through its type's own lowering instead (see
+    `quax.experimental.hijax`). A multiple-results primitive
+    (`optimization_barrier`) is bound once, on every array together, as the
+    caller asked.
+    """
+    leaves, treedef = jtu.tree_flatten(args)
+    idx = [i for i, x in enumerate(leaves) if _passes_through(x)]
+    arrays = [leaves[i] for i in idx]
+    is_hi = [hi_aval(x) is not None for x in arrays]
+    if primitive.multiple_results:
+        if any(is_hi):
+            from .experimental.hijax import _bind_lowered  # noqa: PLC0415
+
+            out = _bind_lowered(primitive, arrays, params)
+        else:
+            out = primitive.bind(*arrays, **params)
+    else:
+        # One array at a time, so only a hijax one needs its type's lowering.
+        out = [
+            _bind_lowered_one(primitive, x, params)
+            if hi
+            else _bind_one(primitive, x, params)
+            for x, hi in zip(arrays, is_hi, strict=True)
+        ]
+    for i, o in zip(idx, out, strict=True):
+        leaves[i] = o
+    return jtu.tree_unflatten(treedef, leaves)
+
+
+def _bind_lowered_one(primitive: jexc.Primitive, x: Any, params: dict[str, Any]) -> Any:
+    from .experimental.hijax import _bind_lowered  # noqa: PLC0415
+
+    return _bind_lowered(primitive, [x], params)[0]
+
+
+def _bind_one(primitive: jexc.Primitive, x: Any, params: dict[str, Any]) -> Any:
+    # `lax.stop_gradient` binds only on inexact arrays (an integer array has no
+    # gradient to stop); keep to that, rather than give JAX operands it never
+    # binds the primitive on.
+    if primitive is jax.lax.stop_gradient_p and not jnp.issubdtype(
+        x.dtype, jnp.inexact
+    ):
+        return x
+    return primitive.bind(x, **params)
+
+
+@register(jax.lax.stop_gradient_p)
+def stop_gradient_value(x: Value, /) -> Value:
+    """`lax.stop_gradient` on each array of `x`."""
+    return _bind_on_leaves(jax.lax.stop_gradient_p, (x,), {})[0]
+
+
+@register(name_p)
+def name_value(x: Value, /, *, name: Any) -> Value:
+    """`checkpoint_name` on each array of `x`, for a name-based remat policy."""
+    return _bind_on_leaves(name_p, (x,), {"name": name})[0]
+
+
+@register(jax.lax.copy_p)
+def copy_value(x: Value, /) -> Value:
+    """A copy of each array of `x`."""
+    return _bind_on_leaves(jax.lax.copy_p, (x,), {})[0]
+
+
+@register(jax.lax.optimization_barrier_p)
+def optimization_barrier_value(*args: Value | ArrayLike) -> tuple[Any, ...]:
+    """One `lax.optimization_barrier` across every array of every operand."""
+    return _bind_on_leaves(jax.lax.optimization_barrier_p, args, {})
+
+
+for _prim, _rule in (
+    (jax.lax.stop_gradient_p, stop_gradient_value),
+    (name_p, name_value),
+    (jax.lax.copy_p, copy_value),
+    (jax.lax.optimization_barrier_p, optimization_barrier_value),
+):
+    _bind_dense_directly(_prim, _rule)
+del _prim, _rule

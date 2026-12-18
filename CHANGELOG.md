@@ -76,9 +76,8 @@ From working through the known limitations below
   resolves the primitive's rules.
 - `jax.checkpoint` *inside* `quaxify` works for every Quax type: a new rule for
   `remat_p` quaxifies the body and checkpoints it again. It used to materialise
-  each value, which `LoraArray` and the hijax `Unitful` refuse. The body's own
-  operations still need rules: `checkpoint_name` (`name_p`) has none, so a
-  name-based policy on a value that refuses to materialise fails.
+  each value, which `LoraArray` and the hijax `Unitful` refuse. A name-based
+  policy works too (see `checkpoint_name` below), except on a hijax array.
 - `jax.grad` *inside* `quaxify` runs on a `HiValue`: summing two cotangents
   (`add_any`) now uses the hijax type's own `vspace_add`.
 - `quax.experimental.hijax` re-exports `HiPspec`.
@@ -103,6 +102,25 @@ From a second audit of the hijax support
   only below 0.12: the bug was fixed in 0.12.1, and `quaxify(jax.checkpoint(f))`
   lost or mislabelled a hijax type on 0.12.0. CI also runs the hijax tests on
   JAX 0.12.0.
+
+From a pre-release audit of the primitives Quax has no rule for
+([#323](https://github.com/nstarman/quax/pull/323)):
+
+- `lax.stop_gradient`, `lax.optimization_barrier`, `checkpoint_name` (`name_p`)
+  and copies (`copy_p`, as in `jnp.array(x, copy=True)`) keep a `quax.Value`'s
+  type: the primitive is bound on each of its arrays. They used to materialise
+  it, so `LoraArray` and a `HiValue` refused them and a `Zero` became a dense
+  array. On a hijax leaf they go through the type's own `lower_val` and
+  `raise_val`, because JAX cannot lower `stop_gradient` or `name` on a hijax
+  value under `jit` (nor `optimization_barrier` or `copy` before 0.12.1); the
+  derivative is the identity, or zero for `stop_gradient`, under `grad`, `jvp`,
+  `linearize` and `vmap`. A name-based remat policy does not see the name of
+  a hijax array: JAX only applies the name inside that hidden step, after the
+  policy has run, so the value is saved or recomputed as the policy's default
+  says. The values and derivatives are still right.
+  These rules are registered on `quax.Value`, so a type's own
+  `Value.default` no longer sees these four primitives; register a rule for
+  the type to override them.
 
 ### hijax fixes and limits
 
