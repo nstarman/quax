@@ -133,9 +133,9 @@ jobs:
       matrix:
         # `quax.experimental.hijax` follows an experimental JAX API, and the
         # locked JAX covers only one release of it. 0.11.0 and 0.11.1 straddle
-        # the leak-checker regression and the `HiPrim` rename; `latest` is the
-        # newest release.
-        jax: ["0.10.2", "0.11.0", "0.11.1", "latest"]
+        # the leak-checker regression and the `HiPrim` rename; 0.12.0 still has
+        # the `checkpoint` bug that 0.12.1 fixed; `latest` is the newest release.
+        jax: ["0.10.2", "0.11.0", "0.11.1", "0.12.0", "latest"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
