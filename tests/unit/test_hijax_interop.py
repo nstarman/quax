@@ -24,7 +24,13 @@ pytest.importorskip(
     exc_type=ImportError,
 )
 
-from quax.examples.hijax import mul, UnitfulArray, UnitfulArrayTy, unwrap, wrap  # noqa: E402
+from quax.examples.hijax import (  # noqa: E402
+    mul,
+    UnitfulArray,
+    UnitfulArrayTy,
+    unwrap,
+    wrap,
+)
 from quax.examples.unitful import meters, Unitful  # noqa: E402
 
 
