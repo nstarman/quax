@@ -1502,21 +1502,26 @@ def test_grad_through_psum(no_tracer_leak_check):
     assert jnp.allclose(grad.array, expected)
 
 
-def test_shard_map_inside_quaxify(no_tracer_leak_check):
-    """`quaxify` around the `shard_map`, as well as inside it."""
-    mesh = jax.make_mesh((len(jax.devices()),), ("i",))
-    spec = UnitfulArrayPspec(P("i"))
+@pytest.mark.parametrize("jit", [False, True], ids=["eager", "jit"])
+@pytest.mark.parametrize(
+    "spec", [UnitfulArrayPspec(P("i")), P("i")], ids=["hijax-spec", "plain-spec"]
+)
+def test_shard_map_inside_quaxify(no_tracer_leak_check, jit, spec):
+    """`quaxify` around the `shard_map`, as well as inside it. JAX's eager
+    `shard_map` cannot take a hijax value, so Quax stages it under `jit`. A
+    plain spec reaches the `Value`'s plain arrays too, so the mesh is `Auto`."""
+    mesh = jax.make_mesh((len(jax.devices()),), ("i",), axis_types=(AxisType.Auto,))
     n = 2 * len(jax.devices())
     x = Unitful(
         jax.device_put(jnp.arange(float(n)), NamedSharding(mesh, P("i"))), meters
     )
-    square = jax.jit(
-        quax.quaxify(
-            lambda v: jax.shard_map(
-                lambda a: a * a, mesh=mesh, in_specs=spec, out_specs=spec
-            )(v)
-        )
+    square = quax.quaxify(
+        lambda v: jax.shard_map(
+            lambda a: a * a, mesh=mesh, in_specs=spec, out_specs=spec
+        )(v)
     )
+    if jit:
+        square = jax.jit(square)
 
     out = square(x)
     assert out.units == ((meters, 2),)

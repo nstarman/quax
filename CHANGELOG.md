@@ -145,7 +145,10 @@ From a pre-release audit of the primitives Quax has no rule for
   ([#330](https://github.com/nstarman/quax/pull/330)). The body sees one
   device's shapes, so a `Value` whose type fixes its
   shape (a static `shape` field, say) fails inside the body with JAX's shape
-  error ([#324](https://github.com/nstarman/quax/pull/324)).
+  error ([#324](https://github.com/nstarman/quax/pull/324)). On a hijax value
+  it works eagerly too: JAX's eager `shard_map` fails there, so Quax stages
+  that one `shard_map` under `jit`
+  ([#331](https://github.com/nstarman/quax/pull/331)).
 - `lax.custom_linear_solve` (and so `jnp.linalg.solve`) and
   `jax.custom_batching.custom_vmap` work inside `quaxify`; they used to
   materialise every `Value`. Each is bound again with quaxified functions, so
@@ -206,7 +209,7 @@ From an audit of `quax.experimental.hijax` and `quax.examples.hijax` on JAX
 - `jax.vmap` of a checkpointed function fails on every tested JAX (a JAX bug,
   [jax#43350](https://github.com/jax-ml/jax/issues/43350));
   use `quaxify(jax.vmap(jax.checkpoint(f)))`.
-- `jax.shard_map` on the example type needs `jit` and inputs already sharded to
+- `jax.shard_map` on the example type needs `jit` (or `quaxify`) and inputs already sharded to
   match the spec. `grad` across it fails when a 0-d hijax value is a residual
   (a JAX bug); give that value shape `(1,)`. `jax.device_put` refuses every
   hijax value; put the array on its devices before wrapping it.
