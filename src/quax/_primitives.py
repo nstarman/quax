@@ -12,6 +12,7 @@ import jax.extend.core as jexc
 import jax.numpy as jnp
 import jax.tree_util as jtu
 from jax._src.ad_checkpoint import name_p, remat_p
+from jax._src.custom_batching import custom_vmap_p
 from jax._src.interpreters import partial_eval as pe
 from jaxtyping import ArrayLike
 
@@ -679,3 +680,180 @@ for _prim, _rule in (
 ):
     _bind_dense_directly(_prim, _rule)
 del _prim, _rule
+
+
+# ---------------------------------------------------------------------------
+# `lax.custom_linear_solve`
+# ---------------------------------------------------------------------------
+
+
+def _example_of(aval: Any, /) -> Any:
+    """An argument of type `aval` to trace with: a hijax zero, or a shape."""
+    if getattr(aval, "is_high", False):
+        return aval.vspace_zero()
+    return jax.ShapeDtypeStruct(aval.shape, aval.dtype)
+
+
+def _quaxify_jaxpr(jaxpr: ClosedJaxpr, consts: Any, ins: Any) -> tuple[Any, ...]:
+    """Trace `jaxpr` under `quaxify` on `consts` and `ins`, which may be `Value`s.
+
+    Returns the traced jaxpr with its constants made leading inputs, those
+    constants followed by the leaves of `consts`, and the output values (whose
+    leaves are only shapes).
+    """
+    c_leaves, c_tree = jtu.tree_flatten(consts)
+    i_leaves, i_tree = jtu.tree_flatten(ins)
+    nc = len(c_leaves)
+    out_trees: list[Any] = []
+
+    @no_type_check  # for beartype
+    def flat_fn(*flat: Any) -> list[Any]:
+        c = jtu.tree_unflatten(c_tree, flat[:nc])
+        i = jtu.tree_unflatten(i_tree, flat[nc:])
+        out = _Quaxify(jexc.jaxpr_as_fun(jaxpr), True, dynamic=False)(*c, *i)
+        out_leaves, out_tree = jtu.tree_flatten(list(out))
+        out_trees.append(out_tree)
+        return out_leaves
+
+    closed = jax.make_jaxpr(flat_fn)(*c_leaves, *i_leaves)
+    open_jaxpr = ClosedJaxpr(pe.convert_constvars_jaxpr(closed.jaxpr), ())
+    examples = [_example_of(a) for a in closed.out_avals]
+    out_values = jtu.tree_unflatten(out_trees[-1], examples)
+    return open_jaxpr, [*closed.consts, *c_leaves], out_values
+
+
+def _leaf_avals(values: Any, /) -> list[Any]:
+    return [
+        typeof(x)
+        if not isinstance(x, jax.ShapeDtypeStruct)
+        else core.ShapedArray(x.shape, x.dtype)
+        for x in jtu.tree_leaves(values)
+    ]
+
+
+@register(jax.lax.linear_solve_p)
+def linear_solve_quax(*args: Any, const_lengths: Any, jaxprs: Any) -> Any:
+    """Quax handler for `lax.custom_linear_solve` (and so `jnp.linalg.solve`).
+
+    Quaxifies the four functions (`matvec`, `vecmat`, `solve`,
+    `transpose_solve`) and binds `custom_linear_solve` again with them, so its
+    implicit derivative is kept. `solve` is traced on `b` to find the type of
+    `x`, the others on `x` or `b` as they take them.
+
+    JAX takes `x` to have `b`'s types (the same vector space), so this needs
+    the solution's arrays to have `b`'s shapes and dtypes; a `Value`'s static
+    metadata may differ (units, say). Otherwise, if a function's output does
+    not match, or if any operand is a hijax value (which JAX's
+    `custom_linear_solve` cannot type under `jit`), the quaxified `solve` is
+    called directly: the same values, differentiated through the solver itself.
+    """
+    split = [0]
+    for n in const_lengths:
+        split.append(split[-1] + n)
+    mv_c, vm_c, s_c, ts_c = (
+        list(args[a:b]) for a, b in zip(split[:-1], split[1:], strict=True)
+    )
+    b = list(args[split[-1] :])
+    nb = len(b)
+
+    def inline() -> Any:
+        return _Quaxify(jexc.jaxpr_as_fun(jaxprs.solve), True, dynamic=False)(*s_c, *b)
+
+    if any(hi_aval(x) is not None for x in jtu.tree_leaves((args,))):
+        # JAX's `custom_linear_solve` cannot type a hijax operand under `jit`
+        # (its abstract evaluation calls `ShapedArray.update` on every `b`).
+        return inline()
+    s_jaxpr, s_args, s_out = _quaxify_jaxpr(jaxprs.solve, s_c, b)
+    x = s_out[:nb]
+    if _leaf_avals(x) != _leaf_avals(b) or any(
+        getattr(a, "is_high", False) for a in _leaf_avals(s_out)
+    ):
+        return inline()
+    mv_jaxpr, mv_args, mv_out = _quaxify_jaxpr(jaxprs.matvec, mv_c, x)
+    if _leaf_avals(mv_out) != _leaf_avals(b):
+        return inline()
+    if jaxprs.transpose_solve is None:
+        vm_jaxpr, vm_args, ts_jaxpr, ts_args = None, [], None, []
+    else:
+        vm_jaxpr, vm_args, vm_out = _quaxify_jaxpr(jaxprs.vecmat, vm_c, b)
+        ts_jaxpr, ts_args, ts_out = _quaxify_jaxpr(jaxprs.transpose_solve, ts_c, x)
+        if _leaf_avals(vm_out) != _leaf_avals(b) or _leaf_avals(
+            ts_out[:nb]
+        ) != _leaf_avals(b):
+            return inline()
+
+    tuple_cls = type(const_lengths)
+    out_leaves = jax.lax.linear_solve_p.bind(
+        *mv_args,
+        *vm_args,
+        *s_args,
+        *ts_args,
+        *jtu.tree_leaves(b),
+        const_lengths=tuple_cls(len(mv_args), len(vm_args), len(s_args), len(ts_args)),
+        jaxprs=tuple_cls(mv_jaxpr, vm_jaxpr, s_jaxpr, ts_jaxpr),
+    )
+    return jtu.tree_unflatten(jtu.tree_structure(list(s_out)), out_leaves)
+
+
+_bind_dense_directly(jax.lax.linear_solve_p, linear_solve_quax)
+
+
+# ---------------------------------------------------------------------------
+# `jax.custom_batching.custom_vmap`
+# ---------------------------------------------------------------------------
+
+
+@register(custom_vmap_p)
+def custom_vmap_quax(
+    *args: Any, call: Any, rule: Any, in_tree: Any, out_tree: Any
+) -> Any:
+    """Quax handler for `custom_vmap_call`, which a `custom_vmap` function binds.
+
+    Builds the same `custom_vmap` function one level down, over the arrays of
+    each `Value`: its body is the quaxified original, and its batching rule
+    rebuilds the `Value`s, marks one batched if any of its arrays is, runs the
+    original rule under `quaxify`, and marks each output array batched as its
+    `Value` is. So `jax.vmap` outside `quaxify` still uses the custom rule.
+    """
+    del out_tree
+    leaves, values_tree = jtu.tree_flatten(list(args))
+    counts = [len(jtu.tree_leaves(a)) for a in args]
+    out_trees: list[Any] = []
+
+    def body(*flat: Any) -> list[Any]:
+        values = jtu.tree_unflatten(values_tree, flat)
+        out = _Quaxify(core.jaxpr_as_fun(call), True, dynamic=False)(*values)
+        out_leaves, tree = jtu.tree_flatten(list(out))
+        out_trees.append(tree)
+        return out_leaves
+
+    def batch_rule(axis_size: int, in_batched: list[bool], *flat: Any) -> Any:
+        values = jtu.tree_unflatten(values_tree, flat)
+        flags, i = [], 0
+        for n in counts:
+            flags.append(any(in_batched[i : i + n]))
+            i += n
+        all_batched = jtu.tree_unflatten(in_tree, flags)
+
+        def run(*vals: Any) -> Any:
+            return rule(
+                axis_size, list(all_batched), *jtu.tree_unflatten(in_tree, vals)
+            )
+
+        out, out_batched = _Quaxify(run, True, dynamic=False)(*values)
+        out_values = jtu.tree_leaves(out, is_leaf=_is_value)
+        out_flags = jtu.tree_leaves(out_batched)
+        out_leaves, leaf_flags = [], []
+        for v, b in zip(out_values, out_flags, strict=True):
+            n = len(jtu.tree_leaves(v))
+            out_leaves.extend(jtu.tree_leaves(v))
+            leaf_flags.extend([b] * n)
+        return out_leaves, leaf_flags
+
+    fn = jax.custom_batching.custom_vmap(body)
+    fn.def_vmap(batch_rule)
+    out_leaves = fn(*leaves)
+    return jtu.tree_unflatten(out_trees[-1], out_leaves)
+
+
+_bind_dense_directly(custom_vmap_p, custom_vmap_quax)

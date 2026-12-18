@@ -1441,3 +1441,54 @@ def test_shard_map_inside_quaxify(no_tracer_leak_check):
         grad = jax.grad(lambda v: quax.quaxify(jnp.sum)(square(v)).array)(x)
     assert grad.units == PER_METER
     assert jnp.allclose(grad.array, 2 * x.array)
+
+
+# ---------------------------------------------------------------------------
+# `custom_linear_solve` and `custom_vmap`
+# ---------------------------------------------------------------------------
+
+
+def _halve(v):
+    return jax.lax.custom_linear_solve(
+        lambda t: 2.0 * t, v, lambda mv, r: 0.5 * r, lambda mv, r: 0.5 * r
+    )
+
+
+@pytest.mark.parametrize("jit", [False, True], ids=["eager", "jit"])
+def test_custom_linear_solve(no_tracer_leak_check, length, jit):
+    """JAX cannot type a hijax operand of `custom_linear_solve` under `jit`, so
+    Quax calls the quaxified solve directly."""
+    f = quax.quaxify(_halve)
+    out = (jax.jit(f) if jit else f)(length)
+
+    assert out.units == METERS
+    assert jnp.allclose(out.array, 0.5 * length.array)
+
+
+def test_grad_through_custom_linear_solve(no_tracer_leak_check, length):
+    def loss(v):
+        return quax.quaxify(lambda a: jnp.sum(_halve(a) * a))(v).array
+
+    grad = jax.jit(jax.grad(loss))(length)
+
+    assert grad.units == PER_METER
+    assert jnp.allclose(grad.array, length.array)
+
+
+@jax.custom_batching.custom_vmap
+def _cv_square(v):
+    return v * v
+
+
+@_cv_square.def_vmap
+def _cv_square_rule(axis_size, in_batched, v):
+    return v * v, in_batched[0]
+
+
+@pytest.mark.parametrize("jit", [False, True], ids=["eager", "jit"])
+def test_custom_vmap(no_tracer_leak_check, length, jit):
+    f = quax.quaxify(_cv_square)
+    out = (jax.jit(f) if jit else f)(length)
+
+    assert out.units == ((meters, 2),)
+    assert jnp.allclose(out.array, length.array**2)
