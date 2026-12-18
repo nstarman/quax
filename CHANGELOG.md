@@ -140,6 +140,19 @@ From a pre-release audit of the primitives Quax has no rule for
   type's own. The body sees one device's shapes, so a `Value` whose type fixes its
   shape (a static `shape` field, say) fails inside the body with JAX's shape
   error ([#324](https://github.com/nstarman/quax/pull/324)).
+- `lax.custom_linear_solve` (and so `jnp.linalg.solve`) and
+  `jax.custom_batching.custom_vmap` work inside `quaxify`; they used to
+  materialise every `Value`. Each is bound again with quaxified functions, so
+  the implicit derivative of a linear solve, and the custom batching rule of a
+  `custom_vmap` function under a `jax.vmap` outside `quaxify`, are kept. If
+  `solve`, `matvec`, `vecmat` or `transpose_solve` returns arrays of other
+  shapes or dtypes than the right-hand side's, or an operand is hijax (which
+  JAX cannot type in `custom_linear_solve` under `jit`), the quaxified `solve`
+  is called directly instead: the same values, but differentiated through the
+  solver, so an iterative solver (a `while_loop`) then has no reverse mode. A
+  `Value` that is only partly batched (one LoRA factor, say) is broadcast so
+  that the `custom_vmap` rule sees all of its arrays batched
+  ([#326](https://github.com/nstarman/quax/pull/326)).
 
 ### hijax fixes and limits
 

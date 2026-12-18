@@ -11,6 +11,7 @@ __all__ = (
     "JAX_GE_0_11_0",
     # Features
     "ClosedJaxpr",
+    "example_of",
     "flat_tree",
     "hi_aval",
     "jit_p",
@@ -326,6 +327,20 @@ def with_varying(aval: Any, axes: frozenset[Any], /) -> Any:
         mat = aval.mat.update(varying=frozenset(axes))
         return aval.update(manual_axis_type=mat, **kw)
     return aval.update(vma=frozenset(axes), **kw)
+
+
+def example_of(aval: Any, /) -> Any:
+    """A `jax.ShapeDtypeStruct` to trace with in place of a value of type `aval`.
+
+    It keeps the manual axes `aval` varies over, so that a function traced on it
+    inside `shard_map` types its operations as JAX did.
+    """
+    kw: dict[str, Any] = {"weak_type": aval.weak_type, "sharding": aval.sharding}
+    if JAX_GE_0_10_0:
+        kw["manual_axis_type"] = aval.mat
+    else:
+        kw["vma"] = aval.vma
+    return jax.ShapeDtypeStruct(aval.shape, aval.dtype, **kw)
 
 
 def manual_axes() -> tuple[Any, ...]:
