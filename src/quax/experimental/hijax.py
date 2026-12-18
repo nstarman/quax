@@ -390,6 +390,81 @@ class _LoweredBind(HiPrim):  # pyright: ignore[reportGeneralTypeIssues, reportUn
         return self._again(args), dims
 
 
+class _Lower(HiPrim):  # pyright: ignore[reportGeneralTypeIssues, reportUntypedBaseClass]
+    """A hijax value's plain arrays, from `HiType.lower_val`, as a hi primitive.
+
+    A callback (`jax.debug.print`, `pure_callback`, ...) hands its operands to
+    the host, which JAX cannot do for a hijax value; Quax passes the plain
+    arrays and builds the value again on the host with `HiType.raise_val`.
+    `lower_val` can only run where JAX lowers hi primitives, hence this one.
+    The arrays only feed a callback, so no derivative flows through them.
+    """
+
+    def __init__(self, aval: Any) -> None:
+        self.in_avals = (aval,)
+        self.out_aval = tuple(aval.lo_ty())
+        self.params = {}
+        super().__init__()
+
+    def expand(self, x: Any) -> tuple[Any, ...]:
+        return tuple(self.in_avals[0].lower_val(x))
+
+    def _zeros(self) -> tuple[Any, ...]:
+        return tuple(_zero_of(lo.to_tangent_aval()) for lo in self.out_aval)
+
+    def jvp(self, primals: Any, tangents: Any) -> Any:
+        del tangents
+        return self(*primals), self._zeros()
+
+    def vjp_fwd(self, nzs_in: Any, *primals: Any) -> Any:
+        return self(*primals), None
+
+    def vjp_bwd_retval(self, res: Any, g: Any) -> Any:
+        return (None,)
+
+    def lin(self, nzs_in: Any, *primals: Any) -> Any:
+        return self(*primals), ()
+
+    def linearized(self, residuals: Any, *tangents: Any) -> Any:
+        return self._zeros()
+
+    def transpose(self, out_ct: Any, *maybe_accums: Any) -> None:
+        self.vjp_bwd(None, out_ct, *maybe_accums)
+
+    def batch(self, axis_data: Any, args: Any, dims: Any) -> Any:
+        # Assumes, as for every type in `quax.examples.hijax`, that each plain
+        # array is batched along the axis the hijax value is; a type's own
+        # `MappingSpec` is taken to mean its leading axis.
+        (x,), (dim,) = args, dims
+        dim = dim if isinstance(dim, int) else 0
+        out = _Lower(jax.typeof(x))(x)
+        return out, (dim,) * len(out)
+
+
+class _OnHost:
+    """A hijax value as its plain arrays, rebuilt by `raise_val` when unflattened.
+
+    As a pytree node it flattens to the arrays `_Lower` gives, so a callback's
+    operands can be passed to JAX; unflattening it on the host returns the
+    hijax value itself, not an `_OnHost`.
+    """
+
+    def __init__(self, aval: Any, lo: Sequence[Any]) -> None:
+        self.aval = aval
+        self.lo = tuple(lo)
+
+
+jax.tree_util.register_pytree_node(
+    _OnHost, lambda n: (n.lo, n.aval), lambda aval, lo: aval.raise_val(*lo)
+)
+
+
+def _for_host(x: Any, /) -> Any:
+    """`x`, a hijax array, as an `_OnHost` of its plain arrays."""
+    aval = jax.typeof(x)
+    return _OnHost(aval, _Lower(aval)(x))
+
+
 def _zero_of(aval: Any, /) -> Any:
     """A zero of `aval`: the hijax type's own, or a plain array's."""
     if getattr(aval, "is_high", False):

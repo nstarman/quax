@@ -15,6 +15,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 from jax.ad_checkpoint import checkpoint_name
+from jax.experimental import io_callback
 from jax.sharding import AxisType, NamedSharding, PartitionSpec as P
 from packaging.version import Version
 
@@ -1492,3 +1493,68 @@ def test_custom_vmap(no_tracer_leak_check, length, jit):
 
     assert out.units == ((meters, 2),)
     assert jnp.allclose(out.array, length.array**2)
+
+
+# Callbacks: JAX cannot hand a hijax value to the host, so Quax passes its plain
+# arrays and the callback gets the value built again by `raise_val`.
+@pytest.mark.parametrize("jit", [False, True], ids=["eager", "jit"])
+@pytest.mark.parametrize("which", ["debug", "pure", "io"])
+def test_a_callback_sees_the_hijax_value(no_tracer_leak_check, length, jit, which):
+    seen = []
+    result = jax.ShapeDtypeStruct((), jnp.float32)
+
+    def host(x):
+        seen.append(x)
+        return jnp.float32(0.0)
+
+    def body(x):
+        if which == "debug":
+            jax.debug.callback(host, x)
+            return x
+        if which == "pure":  # unused, a pure callback would be dropped
+            return x, jax.pure_callback(host, result, x)
+        return x, io_callback(host, result, x)
+
+    f = quax.quaxify(body)
+    (jax.jit(f) if jit else f)(length)
+    jax.effects_barrier()
+
+    (one,) = seen
+    assert isinstance(one, Unitful)
+    assert one.leaf.units == METERS
+    assert np.array_equal(one.leaf.array, length.leaf.array)
+
+
+@pytest.mark.parametrize("jit", [False, True], ids=["eager", "jit"])
+def test_debug_print_of_a_hijax_value(no_tracer_leak_check, capfd, length, jit):
+    def body(x):
+        jax.debug.print("x={}", x)
+        return x
+
+    f = quax.quaxify(body)
+    (jax.jit(f) if jit else f)(length)
+    jax.effects_barrier()
+
+    assert "UnitfulArray(" in capfd.readouterr().out
+
+
+def test_a_callback_under_grad_and_vmap_of_a_hijax_value(no_tracer_leak_check):
+    seen = []
+
+    def body(x):
+        jax.debug.callback(lambda a: seen.append(type(a)), x)
+        return x * x
+
+    def loss(v):
+        return quax.quaxify(jnp.sum)(quax.quaxify(body)(v)).array
+
+    grad = jax.jit(jax.grad(loss))(Unitful(jnp.array([1.0, 2.0]), meters))
+    batched = jax.vmap(
+        quax.quaxify(body), in_axes=MAPPED, out_axes=MAPPED, axis_size=2
+    )(Unitful(jnp.ones((2, 3)), meters))
+    jax.effects_barrier()
+
+    assert grad.leaf.units == PER_METER
+    assert jnp.allclose(grad.leaf.array, jnp.array([2.0, 4.0]))
+    assert batched.leaf.units == ((meters, 2),)
+    assert set(seen) == {Unitful}

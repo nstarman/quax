@@ -153,6 +153,13 @@ From a pre-release audit of the primitives Quax has no rule for
   `Value` that is only partly batched (one LoRA factor, say) is broadcast so
   that the `custom_vmap` rule sees all of its arrays batched
   ([#326](https://github.com/nstarman/quax/pull/326)).
+- `jax.debug.print`, `jax.debug.callback`, `jax.pure_callback` and
+  `io_callback` hand the callback each `quax.Value` as itself, with its arrays
+  on the host; they used to materialise it, which `LoraArray` and a `HiValue`
+  refused, and printed a `Zero` as a dense array. A hijax value is passed to
+  JAX as its plain arrays (JAX cannot send a hijax value to the host) and built
+  again on the host with its type's `raise_val`
+  ([#327](https://github.com/nstarman/quax/pull/327)).
 
 ### hijax fixes and limits
 
