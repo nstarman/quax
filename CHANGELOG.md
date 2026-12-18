@@ -103,7 +103,8 @@ From a second audit of the hijax support
   lost or mislabelled a hijax type on 0.12.0. CI also runs the hijax tests on
   JAX 0.12.0.
 
-From a pre-release audit of the primitives Quax has no rule for:
+From a pre-release audit of the primitives Quax has no rule for
+([#323](https://github.com/nstarman/quax/pull/323)):
 
 - `lax.stop_gradient`, `lax.optimization_barrier`, `checkpoint_name` (`name_p`)
   and copies (`copy_p`, as in `jnp.array(x, copy=True)`) keep a `quax.Value`'s
