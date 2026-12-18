@@ -1558,3 +1558,99 @@ def test_a_callback_under_grad_and_vmap_of_a_hijax_value(no_tracer_leak_check):
     assert jnp.allclose(grad.leaf.array, jnp.array([2.0, 4.0]))
     assert batched.leaf.units == ((meters, 2),)
     assert set(seen) == {Unitful}
+
+
+_CV_CALLS: list[list[bool]] = []
+
+
+@jax.custom_batching.custom_vmap
+def _cv_scale(v, s):
+    return v * s
+
+
+@_cv_scale.def_vmap
+def _cv_scale_rule(axis_size, in_batched, v, s):
+    _CV_CALLS.append(list(in_batched))
+    if not in_batched[0]:
+        v = jnp.broadcast_to(v, (axis_size, *v.shape))
+    if not in_batched[1]:
+        s = jnp.broadcast_to(s, (axis_size, *jnp.shape(s)))
+    return v * s, True
+
+
+@pytest.mark.parametrize("jit", [False, True], ids=["eager", "jit"])
+@pytest.mark.parametrize("batched_s", [True, False], ids=["s-batched", "s-not"])
+def test_vmap_of_custom_vmap_uses_the_rule(no_tracer_leak_check, jit, batched_s):
+    """JAX's batching rule for `custom_vmap` moves an integer batch axis, which a
+    hijax value does not have, so Quax batches it itself, with the custom rule."""
+    x = Unitful(jnp.arange(6.0).reshape(3, 2), meters)
+    s = jnp.arange(6.0).reshape(3, 2) + 1
+    fn = jax.vmap(
+        quax.quaxify(_cv_scale),
+        in_axes=(MAPPED, 0 if batched_s else None),
+        out_axes=MAPPED,
+        axis_size=3,
+    )
+    fn = jax.jit(fn) if jit else fn
+    _CV_CALLS.clear()
+
+    out = fn(x, s if batched_s else s[0])
+
+    assert _CV_CALLS == [[True, batched_s]]
+    assert out.units == ((meters, 1),)
+    assert jnp.allclose(out.array, x.array * (s if batched_s else s[0]))
+
+
+def test_vmap_of_vmap_of_custom_vmap(no_tracer_leak_check):
+    x = Unitful(jnp.arange(12.0).reshape(2, 3, 2), meters)
+    inner = jax.vmap(
+        quax.quaxify(_cv_scale), in_axes=(MAPPED, MAPPED), out_axes=MAPPED, axis_size=3
+    )
+    out = jax.vmap(inner, in_axes=(MAPPED, MAPPED), out_axes=MAPPED, axis_size=2)(x, x)
+
+    assert out.units == ((meters, 2),)
+    assert jnp.allclose(out.array, x.array**2)
+
+
+@pytest.mark.parametrize("jit", [False, True], ids=["eager", "jit"])
+def test_grad_through_custom_vmap(no_tracer_leak_check, length, jit):
+    """Reverse mode goes through the body, so it works on a hijax value although
+    JAX's own `custom_vmap` has none."""
+
+    def loss(v):
+        return quax.quaxify(lambda a: jnp.sum(_cv_scale(a, a)))(v).array
+
+    grad = (jax.jit(jax.grad(loss)) if jit else jax.grad(loss))(length)
+
+    assert grad.units == PER_METER
+    assert jnp.allclose(grad.array, 2 * length.array)
+
+
+def test_grad_of_vmap_of_custom_vmap(no_tracer_leak_check):
+    x = Unitful(jnp.arange(6.0).reshape(3, 2), meters)
+
+    def loss(v):
+        sq = jax.vmap(
+            quax.quaxify(_cv_scale),
+            in_axes=(MAPPED, MAPPED),
+            out_axes=MAPPED,
+            axis_size=3,
+        )(v, v)
+        return jnp.sum(sq.array)
+
+    _CV_CALLS.clear()
+    grad = jax.grad(loss)(x)
+
+    assert _CV_CALLS == [[True, True]]
+    assert grad.units == PER_METER
+    assert jnp.allclose(grad.array, 2 * x.array)
+
+
+def test_vmap_of_custom_vmap_needs_a_batched_hijax_operand(no_tracer_leak_check):
+    """A batched hijax output needs a `MappingSpec`, which Quax takes from a
+    batched hijax operand of the same type."""
+    y = Unitful(jnp.ones(2), meters)
+    fn = jax.vmap(lambda c: quax.quaxify(_cv_scale)(y, c), out_axes=MAPPED)
+
+    with pytest.raises(NotImplementedError, match="MappingSpec"):
+        fn(jnp.ones((3, 2)))
