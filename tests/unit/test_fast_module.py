@@ -12,11 +12,11 @@ import textwrap
 import typing
 
 import equinox as eqx
-import equinox._module._module as eqxmod
 import jax
 import jax.numpy as jnp
 import jax.tree_util as jtu
 import pytest
+from equinox._module._module import _ModuleMeta
 
 import quax
 from quax._compat import typeof
@@ -61,13 +61,13 @@ def test_fast_path_actually_bypasses_equinox_slow_call(monkeypatch):
     """Stronger canary: fast construction must not go through equinox's slow
     `_ModuleMeta.__call__`, even if the guarded import happens to still succeed."""
     seen: list[str] = []
-    original = eqxmod._ModuleMeta.__call__
+    original = _ModuleMeta.__call__
 
     def spy(cls, *args, **kwargs):
         seen.append(cls.__name__)
         return original(cls, *args, **kwargs)
 
-    monkeypatch.setattr(eqxmod._ModuleMeta, "__call__", spy)
+    monkeypatch.setattr(_ModuleMeta, "__call__", spy)
 
     _WithConverter(jnp.arange(3.0))  # concrete fast type
     assert "_WithConverter" not in seen  # never hit equinox's per-instance validation

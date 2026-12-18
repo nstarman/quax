@@ -2,13 +2,13 @@ from typing import Any, cast
 
 import equinox as eqx
 import jax
-import jax._src.core as jcore
 import jax.core
 import jax.extend.core as jexc
 import jax.lax as lax
 import jax.numpy as jnp
 import jaxtyping
 import pytest
+from jax._src.core import take_current_trace, TraceTag
 from jaxtyping import Array
 
 import quax
@@ -140,8 +140,8 @@ def test_quax_tracer_aval_cached():
             return typeof(self.array)
 
     val = CountedValue(jnp.array(1.0))
-    tag = jcore.TraceTag()
-    with jcore.take_current_trace() as parent:
+    tag = TraceTag()
+    with take_current_trace() as parent:
         trace = _QuaxTrace(parent, tag)
         tracer = _QuaxTracer(trace, val)
 
