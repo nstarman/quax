@@ -1365,7 +1365,11 @@ def test_vmap_of_a_value_preserving_primitive(fn):
 
 
 def test_checkpoint_name_policy_on_a_hijax_value(no_tracer_leak_check, length):
-    """The limitation the changelog listed for v0.5.0rc1: a name-based policy."""
+    """A name-based policy runs and gives the right gradient on a hijax value.
+
+    The policy does not see the name of a hijax array (JAX applies it inside
+    the lowered bind), so this checks the values only, not what is saved.
+    """
     policy = jax.checkpoint_policies.save_only_these_names("sq")
 
     def body(a):

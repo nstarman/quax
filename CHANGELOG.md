@@ -77,7 +77,7 @@ From working through the known limitations below
 - `jax.checkpoint` *inside* `quaxify` works for every Quax type: a new rule for
   `remat_p` quaxifies the body and checkpoints it again. It used to materialise
   each value, which `LoraArray` and the hijax `Unitful` refuse. A name-based
-  policy works too: see `checkpoint_name` below.
+  policy works too (see `checkpoint_name` below), except on a hijax array.
 - `jax.grad` *inside* `quaxify` runs on a `HiValue`: summing two cotangents
   (`add_any`) now uses the hijax type's own `vspace_add`.
 - `quax.experimental.hijax` re-exports `HiPspec`.
@@ -114,7 +114,10 @@ From a pre-release audit of the primitives Quax has no rule for
   `raise_val`, because JAX cannot lower `stop_gradient` or `name` on a hijax
   value under `jit` (nor `optimization_barrier` or `copy` before 0.12.1); the
   derivative is the identity, or zero for `stop_gradient`, under `grad`, `jvp`,
-  `linearize` and `vmap`.
+  `linearize` and `vmap`. A name-based remat policy does not see the name of
+  a hijax array: JAX only applies the name inside that hidden step, after the
+  policy has run, so the value is saved or recomputed as the policy's default
+  says. The values and derivatives are still right.
   These rules are registered on `quax.Value`, so a type's own
   `Value.default` no longer sees these four primitives; register a rule for
   the type to override them.
