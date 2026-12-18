@@ -3,6 +3,7 @@
 __all__ = ()
 
 import weakref
+from collections.abc import Sequence
 from typing import Any, Final, no_type_check
 
 import equinox as eqx
@@ -12,7 +13,9 @@ import jax.extend.core as jexc
 import jax.numpy as jnp
 import jax.tree_util as jtu
 from jax._src.ad_checkpoint import name_p, remat_p
+from jax._src.callback import io_callback_p, pure_callback_p
 from jax._src.custom_batching import custom_vmap_p
+from jax._src.debugging import debug_callback_p, debug_print_p
 from jax._src.interpreters import partial_eval as pe
 from jaxtyping import ArrayLike
 
@@ -871,3 +874,87 @@ def custom_vmap_quax(
 
 
 _bind_dense_directly(custom_vmap_p, custom_vmap_quax)
+
+
+# ---------------------------------------------------------------------------
+# Callbacks: `jax.debug.print`, `jax.debug.callback`, `pure_callback`, `io_callback`
+# ---------------------------------------------------------------------------
+
+
+def _host_operands(args: Sequence[Any], /) -> list[Any]:
+    """`args` as a callback hands them to the host, one tree per operand.
+
+    Flattened, the trees give the arrays to pass to JAX; unflattened on the host
+    they give back each operand: a `Value` with its arrays now on the host, and a
+    hijax array built again by its type's `raise_val` from its plain arrays.
+    """
+
+    def leaf(x: Any) -> Any:
+        if hi_aval(x) is None:
+            return x
+        from .experimental.hijax import _for_host  # noqa: PLC0415
+
+        return _for_host(x)
+
+    return [jtu.tree_map(leaf, a) for a in args]
+
+
+class _HostCallback:
+    """`callback`, called with its operands rebuilt from their flat arrays.
+
+    Equal for an equal `callback` and `tree`, because it is a primitive's
+    parameter: JAX caches an eagerly bound primitive by its parameters, and a
+    new closure on every call would compile the callback again each time.
+    """
+
+    __slots__ = ("__weakref__", "callback", "tree")
+
+    def __init__(self, callback: Any, tree: Any) -> None:
+        self.callback = callback
+        self.tree = tree
+
+    def __call__(self, *host: Any) -> Any:
+        return self.callback(*jtu.tree_unflatten(self.tree, host))
+
+    def __eq__(self, other: object) -> bool:
+        return (
+            type(other) is _HostCallback
+            and self.callback == other.callback
+            and self.tree == other.tree
+        )
+
+    def __hash__(self) -> int:
+        return hash((self.callback, self.tree))
+
+
+def _callback_rule(primitive: jexc.Primitive, /) -> Any:
+    def rule(*args: Value | ArrayLike, callback: Any, **params: Any) -> Any:
+        flat, tree = jtu.tree_flatten(_host_operands(args))
+        return primitive.bind(*flat, callback=_HostCallback(callback, tree), **params)
+
+    rule.__name__ = rule.__qualname__ = f"{primitive.name}_quax"
+    rule.__doc__ = f"""`{primitive.name}` on `Value`s: the callback sees each as itself.
+
+    The callback gets each operand as it was passed, a `Value` (with its arrays
+    on the host) rather than the dense array it used to be materialised to,
+    which a type that refuses to materialise (`LoraArray`, a `HiValue`) refused.
+    Its results, if any, are the plain arrays it declares: a `Value` given as
+    the result shape is flattened to its arrays, like any other pytree.
+    """
+    return rule
+
+
+for _prim in (debug_callback_p, pure_callback_p, io_callback_p):
+    _bind_dense_directly(_prim, register(_prim)(_callback_rule(_prim)))
+
+
+@register(debug_print_p)
+def debug_print_quax(*args: Value | ArrayLike, in_tree: Any, **params: Any) -> Any:
+    """`jax.debug.print` on `Value`s: each is formatted as itself, on the host."""
+    host = _host_operands(args)
+    flat = jtu.tree_leaves(host)
+    host_tree = jtu.tree_structure(jtu.tree_unflatten(in_tree, host))
+    return debug_print_p.bind(*flat, in_tree=host_tree, **params)
+
+
+_bind_dense_directly(debug_print_p, debug_print_quax)
