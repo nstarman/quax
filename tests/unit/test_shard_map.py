@@ -173,3 +173,26 @@ def test_scan_over_a_split_value(mesh, jit):
 
     assert out.units == {meters: 1}
     assert jnp.array_equal(out.array, 2 * jnp.arange(float(N)))
+
+
+def test_a_lora_built_in_the_body_cannot_be_split(mesh):
+    """A `Value` the body makes is checked like one passed in."""
+    x = Unitful(_shard(mesh, jnp.arange(float(N))), meters)
+
+    def body(_):
+        return LoraArray(jnp.ones((2, 4)), rank=2, key=jax.random.key(0))
+
+    with pytest.raises(NotImplementedError, match="an output of type LoraArray"):
+        quax.quaxify(_shard_map(mesh, body))(x)
+
+    out = quax.quaxify(_shard_map(mesh, body, out_specs=P()))(x)
+    assert out.a.shape == (2, 2)
+
+
+def test_a_unitful_built_in_the_body_is_split(mesh):
+    x = Unitful(_shard(mesh, jnp.arange(float(N))), meters)
+
+    out = quax.quaxify(_shard_map(mesh, lambda _: Unitful(jnp.ones(2), meters)))(x)
+
+    assert out.units == {meters: 1}
+    assert out.array.shape == (2 * N_DEV,)

@@ -343,6 +343,7 @@ class _QuaxTrace(
                     ans, out_specs = fun(*in_tracers).unpack_aux()
                     out_values = _flat_tree_vals(ans.map(trace.to_value))
                 del trace, in_tracers
+            _check_body_values(ans, out_specs)
             out_leaves, out_tree = jtu.tree_flatten(out_values)
             out_leaf_specs = _leaf_specs(out_values, out_specs, mesh, "an output")
             out_info.append((ans.map(lambda _: None), out_tree))
@@ -452,6 +453,40 @@ def _leaf_specs(values: Sequence[Any], specs: Any, mesh: Any, where: str) -> lis
                     )
         out.extend([spec] * len(leaves))
     return out
+
+
+def _check_body_values(ans: Any, specs: Any, /) -> None:
+    """Check a `Value` the body built and returned, as `_leaf_specs` does inputs.
+
+    JAX flattens the body's result before Quax sees it, so a `Value` made there
+    (rather than one that came in) arrives as its arrays, each with the
+    `Value`'s spec. A split one whose arrays are not laid out like itself would
+    be put back together from mismatched pieces, so it is refused. One with no
+    arrays (a `Zero`) leaves no spec to check: like any pytree's static fields,
+    its shape stays the body's.
+    """
+    leaves = _flat_tree_vals(ans)
+    specs = list(specs)
+    is_value = lambda x: isinstance(x, Value)  # noqa: E731
+    nodes = jtu.tree_leaves(jtu.tree_unflatten(ans.tree, leaves), is_leaf=is_value)
+    index = jtu.tree_unflatten(ans.tree, range(len(leaves)))
+    for node, idx in zip(nodes, jtu.tree_leaves(index, is_leaf=is_value), strict=True):
+        if not is_value(node) or not (positions := jtu.tree_leaves(idx)):
+            continue
+        spec = specs[positions[0]]
+        if not isinstance(spec, PartitionSpec) or not any(
+            _spec_axes(e) for e in tuple(spec)
+        ):
+            continue
+        shape = tuple(node.aval().shape)
+        for leaf in jtu.tree_leaves(node):
+            if (leaf_shape := tuple(typeof(leaf).shape)) != shape:
+                why = f"it holds an array of shape {leaf_shape}, not {shape}"
+                raise NotImplementedError(
+                    _SHARD_MAP_LAYOUT.format(
+                        where="an output", cls=type(node).__name__, spec=spec, why=why
+                    )
+                )
 
 
 class _held_trace:  # noqa: N801
