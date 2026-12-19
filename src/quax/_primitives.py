@@ -104,7 +104,8 @@ def jit_quax(
 
 # Cache for while_quax: (id(cond_jaxpr), id(body_jaxpr), cond_treedef,
 #   body_treedef, val_treedef, leaf types)
-#   -> (cond_wref, body_wref, quax_cond_jaxpr, quax_body_jaxpr, val_treedef)
+#   -> (cond_wref, body_wref, quax_cond_jaxpr, quax_body_jaxpr, out_treedef,
+#       materialised slots)
 # entry[0]/entry[1] are weakrefs; their finalizers evict the entry when either
 # original jaxpr is collected, preventing unbounded growth.
 _while_quax_cache: dict[tuple, tuple] = {}
@@ -144,12 +145,12 @@ _CARRY_METADATA_CHANGED: Final = (
 )
 
 _CARRY_DID_NOT_SETTLE: Final = (
-    "`lax.while_loop` carry structure did not settle after {retraces} traces "
+    "`{primitive}` carry structure did not settle after {retraces} traces "
     f"of the body -- see {_SHARP_BITS_URL}"
 )
 
 _CARRY_LEAF_COUNT_CHANGED: Final = (
-    "`lax.while_loop` carry changed its number of arrays inside the body, so "
+    "`{primitive}` carry changed its number of arrays inside the body, so "
     "it cannot be bound against the initial carry."
 )
 
@@ -235,6 +236,64 @@ def _check_carry_stable(before: Any, after: Any, primitive: str) -> None:
         raise TypeError(msg)
 
 
+def _settle_carry(
+    trace: Any, carry: Sequence[Any], primitive: str, *, promote: bool
+) -> Any:
+    """Trace a loop body until its carry's structure stops changing.
+
+    `trace(carry)` traces the body on `carry` and returns `(result, out_carry)`.
+    A wrapper change settles after one more pass, and what settles is what every
+    later iteration sees. Metadata never settles, which `_check_carry_stable`
+    rejects outright.
+
+    A slot the body materialises is always retraced as the plain array. A slot
+    that is plain and comes back a `Value` is retraced as that `Value` only if
+    `promote`: `scan` leaves it plain, because that is how autodiff's plain zero
+    accumulator meets a hijax cotangent, which binds as it is but not as the
+    `Value` (its zeros are not the hijax leaf).
+
+    Returns the last `result` and the settled carry.
+    """
+    carry = tuple(carry)
+    for _ in range(_MAX_CARRY_RETRACES):
+        result, out_carry = trace(carry)
+        out_carry = tuple(out_carry)
+        _check_carry_stable(carry, out_carry, primitive)
+        if not promote:
+            out_carry = tuple(
+                c if _is_value(o) else o for c, o in zip(carry, out_carry, strict=True)
+            )
+        if jtu.tree_structure(carry) == jtu.tree_structure(out_carry):
+            return result, carry
+        carry = out_carry
+    msg = _CARRY_DID_NOT_SETTLE.format(
+        primitive=primitive, retraces=_MAX_CARRY_RETRACES
+    )
+    raise TypeError(msg)
+
+
+def _materialised_slots(
+    init: Sequence[Any], settled: Sequence[Any]
+) -> tuple[bool, ...]:
+    """Which carry slots are a `Value` initially but a plain array once settled.
+
+    The settled body takes such a slot as the plain array the `Value`
+    materialises to, so the initial carry must be materialised before it is
+    bound; its leaves are not that array (a `Value` may hold no leaves, or
+    leaves that mean something else).
+    """
+    return tuple(
+        _is_value(a) and not _is_value(s) for a, s in zip(init, settled, strict=True)
+    )
+
+
+def _materialise_slots(carry: Sequence[Any], slots: tuple[bool, ...]) -> list[Any]:
+    """`carry`, with the slots `_materialised_slots` picked out materialised."""
+    return [
+        type(x).materialise(x) if m else x for x, m in zip(carry, slots, strict=True)
+    ]
+
+
 @register(jax.lax.while_p)
 def while_quax(
     *args: ArrayValue | ArrayLike,
@@ -264,25 +323,17 @@ def while_quax(
     entry = _while_quax_cache.get(key)
     if entry is None:
         quax_body_fn = quaxify(jexc.jaxpr_as_fun(body_jaxpr))
-        # Trace to a fixed point: a wrapper change settles after one more pass,
-        # and what settles is what every later iteration sees. Metadata never
-        # settles, which `_check_carry_stable` rejects outright.
-        vals = tuple(init_vals)
-        for _ in range(_MAX_CARRY_RETRACES):
-            quax_body_jaxpr, body_out = jax.make_jaxpr(quax_body_fn, return_shape=True)(
-                *body_consts, *vals
-            )
-            _check_carry_stable(vals, body_out, "lax.while_loop")
-            if jtu.tree_structure(vals) == jtu.tree_structure(tuple(body_out)):
-                break
-            vals = tuple(body_out)
-        else:
-            msg = _CARRY_DID_NOT_SETTLE.format(retraces=_MAX_CARRY_RETRACES)
-            raise TypeError(msg)
-        if len(jtu.tree_leaves(vals)) != len(init_val_leaves):
-            raise TypeError(_CARRY_LEAF_COUNT_CHANGED)
+
+        def trace(vals: tuple[Any, ...]) -> tuple[Any, Any]:
+            return jax.make_jaxpr(quax_body_fn, return_shape=True)(*body_consts, *vals)
+
+        quax_body_jaxpr, vals = _settle_carry(
+            trace, init_vals, "lax.while_loop", promote=True
+        )
+        slots = _materialised_slots(init_vals, vals)
+        n_carry = len(jtu.tree_leaves(vals))
         _check_carry_hi_types(
-            quax_body_jaxpr, len(body_leaves), len(init_val_leaves), "lax.while_loop"
+            quax_body_jaxpr, len(body_leaves), n_carry, "lax.while_loop"
         )
         # The condition sees the settled carry too.
         quax_cond_fn = quaxify(jexc.jaxpr_as_fun(cond_jaxpr))
@@ -295,10 +346,16 @@ def while_quax(
             quax_cond_jaxpr,
             quax_body_jaxpr,
             out_treedef,
+            slots,
         )
         _while_quax_cache[key] = entry
     else:
-        _, _, quax_cond_jaxpr, quax_body_jaxpr, out_treedef = entry
+        _, _, quax_cond_jaxpr, quax_body_jaxpr, out_treedef, slots = entry
+
+    if any(slots):
+        init_val_leaves = jtu.tree_leaves(_materialise_slots(init_vals, slots))
+    if len(init_val_leaves) != len(quax_body_jaxpr.out_avals):
+        raise TypeError(_CARRY_LEAF_COUNT_CHANGED.format(primitive="lax.while_loop"))
 
     out_val = jax.lax.while_p.bind(
         *cond_leaves,
@@ -367,8 +424,8 @@ def cond_quax(
 
 # Cache for scan_quax: (id(jaxpr), consts_treedef, carry_treedef, xs_treedef,
 #   consts and carry leaf types, xs per-step types)
-#   -> (jaxpr_wref, quax_jaxpr, out_treedef, nc, nv)
-# nc/nv = number of flat consts/carry leaves.
+#   -> (jaxpr_wref, quax_jaxpr, out_treedef, nv, materialised slots)
+# nv = number of flat carry leaves of the settled body.
 # entry[0] is a weakref; the finalizer evicts the entry when the jaxpr is
 # collected, preventing unbounded growth.
 _scan_quax_cache: dict[tuple, tuple] = {}
@@ -398,7 +455,10 @@ def scan_quax(*args: ArrayValue | ArrayLike, jaxpr, **kwargs: Any) -> Any:
 
     Splits the flat ``args`` sequence into the three groups that ``lax.scan``
     uses — constants, initial carry, and stacked ``xs`` — then builds a
-    quaxified jaxpr for the scan body and re-binds the primitive with it.
+    quaxified jaxpr for the scan body and re-binds the primitive with it. As
+    for `while_quax`, the body is traced until its carry's structure settles,
+    and a carried `Value` that the body materialises is materialised before
+    the loop, as the settled body expects.
 
     How that grouping is encoded in the primitive's parameters changed in JAX
     0.11.0, so both the split and the re-bind go through `_compat`.
@@ -416,7 +476,6 @@ def scan_quax(*args: ArrayValue | ArrayLike, jaxpr, **kwargs: Any) -> Any:
     xs_flat, x_tree = jtu.tree_flatten(xs)
 
     nc = len(consts_flat)
-    nv = len(carry_flat)
 
     steps = [_scan_step_type(x, kwargs["length"]) for x in xs_flat]
     key = (
@@ -436,31 +495,47 @@ def scan_quax(*args: ArrayValue | ArrayLike, jaxpr, **kwargs: Any) -> Any:
         xs_slices = [
             s.vspace_zero() if getattr(s, "is_high", False) else s for s in steps
         ]
-        trace_in = (*consts_flat, *carry_flat, *xs_slices)
         fn = core.jaxpr_as_fun(jaxpr)
 
-        @no_type_check  # for beartype
-        def quax_fn(*flat: ArrayValue | ArrayLike) -> Any:
-            consts = jtu.tree_unflatten(c_tree, flat[:nc])
-            carry = jtu.tree_unflatten(v_tree, flat[nc : nc + nv])
-            xs = jtu.tree_unflatten(x_tree, flat[nc + nv :])
-            out = quaxify(fn)(*consts, *carry, *xs)
-            _check_carry_stable(carry, out[: len(carry)], "lax.scan")
-            return out
+        def trace(carry: tuple[Any, ...]) -> tuple[Any, Any]:
+            carry_flat, v_tree = jtu.tree_flatten(carry)
+            nv = len(carry_flat)
 
-        quax_jaxpr, out_shape = jax.make_jaxpr(quax_fn, return_shape=True)(*trace_in)
+            @no_type_check  # for beartype
+            def quax_fn(*flat: ArrayValue | ArrayLike) -> Any:
+                consts = jtu.tree_unflatten(c_tree, flat[:nc])
+                carry = jtu.tree_unflatten(v_tree, flat[nc : nc + nv])
+                xs = jtu.tree_unflatten(x_tree, flat[nc + nv :])
+                return quaxify(fn)(*consts, *carry, *xs)
+
+            quax_jaxpr, out = jax.make_jaxpr(quax_fn, return_shape=True)(
+                *consts_flat, *carry_flat, *xs_slices
+            )
+            return (quax_jaxpr, out), out[: len(carry)]
+
+        (quax_jaxpr, out_shape), settled = _settle_carry(
+            trace, carry, "lax.scan", promote=False
+        )
+        slots = _materialised_slots(carry, settled)
+        nv = len(jtu.tree_leaves(settled))
         _check_carry_hi_types(quax_jaxpr, nc, nv, "lax.scan")
         out_tree = jtu.tree_structure(out_shape)
         entry = (
             weakref.ref(jaxpr, _make_cache_finalizer(_scan_quax_cache, key)),
             quax_jaxpr,
             out_tree,
-            nc,
             nv,
+            slots,
         )
         _scan_quax_cache[key] = entry
     else:
-        _, quax_jaxpr, out_tree, nc, nv = entry
+        _, quax_jaxpr, out_tree, nv, slots = entry
+
+    if any(slots):
+        # The settled body takes these slots as plain arrays.
+        carry_flat = jtu.tree_leaves(_materialise_slots(carry, slots))
+    if len(carry_flat) != nv:
+        raise TypeError(_CARRY_LEAF_COUNT_CHANGED.format(primitive="lax.scan"))
 
     out_flat = jax.lax.scan_p.bind(
         *consts_flat,
