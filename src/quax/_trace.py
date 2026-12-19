@@ -4,7 +4,9 @@ from collections.abc import Sequence
 from typing import Any, Final, overload
 
 import equinox as eqx
+import jax
 import jax._src.core as core
+import jax._src.interpreters.partial_eval as pe
 import jax.extend.core as jexc
 import jax.extend.linear_util as lu
 import jax.numpy as jnp
@@ -354,10 +356,24 @@ class _QuaxTrace(
         # one per array, so drop the names rather than misattribute them.
         if (debug_info := params.get("debug_info")) is not None:
             new_params["debug_info"] = debug_info.with_unknown_names()
+
+        def bind(*leaves: Any) -> list[Any]:
+            out = primitive.bind(*leaves, subfuns=(fun_quax,), **new_params)
+            return _flat_tree_vals(out)
+
+        if not isinstance(self.parent_trace, pe.DynamicJaxprTrace) and any(
+            hi_aval(x) is not None for x in in_leaves
+        ):
+            # JAX's eager `shard_map` cannot take a hijax value (it reads a
+            # plain `PartitionSpec`'s `partitions` off a hijax spec, and passes
+            # the hijax type to primitives that refuse it), while under `jit` it
+            # can. So stage this one `shard_map` out, as JAX's eager path does
+            # for plain arrays anyway.
+            bind = jax.jit(bind)
         with core.set_current_trace(self.parent_trace):
-            out = primitive.bind(*in_leaves, subfuns=(fun_quax,), **new_params)
+            out_vals = bind(*in_leaves)
         template, out_tree = out_info[-1]
-        out_values = iter(jtu.tree_unflatten(out_tree, _flat_tree_vals(out)))
+        out_values = iter(jtu.tree_unflatten(out_tree, out_vals))
         return template.map(lambda _: _QuaxTracer(self, next(out_values)))
 
     # TODO: add other process_* rules
