@@ -265,6 +265,10 @@ parts other libraries depend on, and will change last, with a note here.
 
 ### Other fixes
 
+- A `quax.Value` passed through a nested `quaxify` by a `filter_spec` comes
+  back to the enclosing function still traced. The inner `quaxify` used to
+  unwrap it, so the next operation on it failed
+  ([#338](https://github.com/nstarman/quax/pull/338)).
 - `TridiagonalMatrix` handles batched `dot_general` with interleaved or permuted
   batch axes ([#287](https://github.com/nstarman/quax/pull/287)).
 
