@@ -233,3 +233,32 @@ def test_dispatch_cache_respects_unfaithful_types():
     assert not isinstance(f(small), Tagged)  # no rule: default materialises
     assert f(big).tag == "big"
     assert not isinstance(f(small), Tagged)
+
+
+@pytest.mark.parametrize("jit", [False, True], ids=["eager", "jit"])
+def test_nested_quaxify_returns_an_outer_value_as_a_tracer(jit):
+    """A `Value` passed through a nested `quaxify` stays the outer trace's.
+
+    The inner `quaxify` used to unwrap any `_QuaxTracer` it returned, an
+    enclosing trace's included, so the outer function got back the bare
+    `Value` and could no longer compute with it.
+    """
+    from quax.examples.unitful import meters, Unitful
+
+    inner = quax.quaxify(
+        lambda y, z: (y, z + 1), filter_spec=(False, (False, True), False)
+    )
+
+    def f(y, z):
+        y2, z2 = inner(y, z)
+        assert isinstance(y2, _QuaxTracer)
+        return y2 * 2, z2
+
+    x = Unitful(jnp.array([1.0, 2.0]), meters)
+    g = jax.jit(quax.quaxify(f)) if jit else quax.quaxify(f)
+    out, z = g(x, jnp.array(1.0))
+
+    assert isinstance(out, Unitful)
+    assert out.units == {meters: 1}
+    assert jnp.allclose(out.array, jnp.array([2.0, 4.0]))
+    assert jnp.allclose(z, 2.0)
