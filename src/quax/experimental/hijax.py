@@ -478,3 +478,96 @@ def _bind_lowered(
     """Bind a value-preserving `primitive` on `args`, some of which are hijax."""
     prim = _LoweredBind(primitive, [jax.typeof(a) for a in args], params)
     return list(prim(*args))
+
+
+# ---------------------------------------------------------------------------
+# `custom_vmap` on a hijax value
+# ---------------------------------------------------------------------------
+
+
+class _CustomVmapCall(HiPrim):  # pyright: ignore[reportGeneralTypeIssues, reportUntypedBaseClass]
+    """A `custom_vmap` function on arrays some of which are hijax.
+
+    JAX's own batching rule for `custom_vmap` moves each operand's batch axis,
+    an integer, to the front, which a hijax value (batched along a
+    `MappingSpec`) does not have. As a hi primitive this one is batched by its
+    own rule: plain arrays are moved as JAX moves them, a hijax value is passed
+    as it is (taken, as for every type in `quax.examples.hijax`, to be batched
+    along its leading axis), and `rule` runs on them. A batched hijax output is
+    given the `MappingSpec` of a hijax operand of the same type.
+
+    `body` and `rule` are the flat functions `quax`'s `custom_vmap` handler
+    builds; `rule(axis_size, in_batched, *args)` returns the outputs and a flag
+    for each saying whether it is batched.
+
+    Derivatives are `body`'s own, so `jax.vmap` of a derivative batches `body`,
+    not `rule`. `jax.vmap` of `jax.vmap` needs the inner batch to be along the
+    leading axis.
+    """
+
+    def __init__(
+        self, body: Any, rule: Any, in_avals: Sequence[Any], out_avals: Sequence[Any]
+    ) -> None:
+        self.in_avals = tuple(in_avals)
+        self.out_aval = tuple(out_avals)
+        self.params = {"body": body, "rule": rule}
+        super().__init__()
+
+    def _body(self, *args: Any) -> tuple[Any, ...]:
+        return tuple(self.body(*args))  # pyright: ignore[reportAttributeAccessIssue]
+
+    def expand(self, *args: Any) -> tuple[Any, ...]:
+        return self._body(*args)
+
+    def jvp(self, primals: Any, tangents: Any) -> Any:
+        tangents = tuple(instantiate_zeros(t) for t in tangents)
+        return jax.jvp(self._body, tuple(primals), tangents)
+
+    def lin(self, nzs_in: Any, *primals: Any) -> Any:
+        return self(*primals), primals
+
+    def linearized(self, residuals: Any, *tangents: Any) -> Any:
+        tangents = tuple(instantiate_zeros(t) for t in tangents)
+        return jax.jvp(self._body, tuple(residuals), tangents)[1]
+
+    def vjp_fwd(self, nzs_in: Any, *primals: Any) -> Any:
+        return jax.vjp(self._body, *primals)
+
+    def vjp_bwd_retval(self, res: Any, g: Any) -> Any:
+        return res(tuple(instantiate_zeros(x) for x in g))
+
+    def batch(self, axis_data: Any, args: Any, dims: Any) -> Any:
+        specs: dict[type, Any] = {}
+        moved = []
+        for x, d in zip(args, dims, strict=True):
+            if d is None or isinstance(d, int):
+                moved.append(x if d in (None, 0) else jax.numpy.moveaxis(x, d, 0))
+            else:
+                specs.setdefault(type(jax.typeof(x)), d)
+                moved.append(x)
+        in_batched = [d is not None for d in dims]
+        out, out_batched = self.rule(axis_data.size, in_batched, *moved)  # pyright: ignore[reportAttributeAccessIssue]
+        out_dims = []
+        for y, b in zip(out, out_batched, strict=True):
+            if not b:
+                out_dims.append(None)
+            elif getattr(jax.typeof(y), "is_high", False):
+                spec = specs.get(type(jax.typeof(y)))
+                if spec is None:
+                    msg = (
+                        f"`jax.vmap` of a `custom_vmap` function returned a batched "
+                        f"{jax.typeof(y)}, but no operand of that hijax type was "
+                        "batched, so Quax does not know its `MappingSpec`."
+                    )
+                    raise NotImplementedError(msg)
+                out_dims.append(spec)
+            else:
+                out_dims.append(0)
+        return tuple(out), tuple(out_dims)
+
+
+def _custom_vmap_call(body: Any, rule: Any, args: Sequence[Any], /) -> list[Any]:
+    """Call the `custom_vmap` function `body` (batched by `rule`) on `args`."""
+    out_avals = jax.make_jaxpr(body)(*args).out_avals
+    prim = _CustomVmapCall(body, rule, [jax.typeof(a) for a in args], out_avals)
+    return list(prim(*args))

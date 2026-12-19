@@ -169,6 +169,16 @@ From a pre-release audit of the primitives Quax has no rule for
   JAX as its plain arrays (JAX cannot send a hijax value to the host) and built
   again on the host with its type's `raise_val`
   ([#327](https://github.com/nstarman/quax/pull/327)).
+- `jax.vmap` of a `custom_vmap` function on a hijax value works, and uses the
+  custom rule. JAX's own batching rule for `custom_vmap` moves an integer batch
+  axis, which a hijax value does not have, so on a hijax operand Quax binds a
+  hi primitive of its own that passes the value to the rule as it is (batched
+  along its leading axis) and gives a batched hijax output the `MappingSpec` of
+  a batched hijax operand of its type; with no such operand it raises
+  `NotImplementedError`. Derivatives go through the body, so reverse mode works
+  there (JAX's `custom_vmap` has none even for plain arrays), and `jax.vmap` of
+  a derivative batches the body rather than the rule
+  ([#332](https://github.com/nstarman/quax/pull/332)).
 
 ### hijax fixes and limits
 

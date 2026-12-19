@@ -867,9 +867,16 @@ def custom_vmap_quax(
             leaf_flags.extend([b] * n)
         return out_leaves, leaf_flags
 
-    fn = jax.custom_batching.custom_vmap(body)
-    fn.def_vmap(batch_rule)
-    out_leaves = fn(*leaves)
+    if any(hi_aval(x) is not None for x in leaves):
+        # JAX's batching rule for `custom_vmap` moves an integer batch axis,
+        # which a hijax value does not have.
+        from .experimental.hijax import _custom_vmap_call  # noqa: PLC0415
+
+        out_leaves = _custom_vmap_call(body, batch_rule, leaves)
+    else:
+        fn = jax.custom_batching.custom_vmap(body)
+        fn.def_vmap(batch_rule)
+        out_leaves = fn(*leaves)
     return jtu.tree_unflatten(out_trees[-1], out_leaves)
 
 
