@@ -1479,8 +1479,7 @@ requires-dist = [
     { name = "jax", specifier = ">=0.7.2" },
     { name = "jaxtyping", specifier = ">=0.3.3" },
     { name = "packaging", specifier = ">=20.0" },
-    { name = "plum-dispatch", marker = "python_full_version < '3.14'", specifier = ">=2.5.7" },
-    { name = "plum-dispatch", marker = "python_full_version >= '3.14'", specifier = ">=2.9.0" },
+    { name = "plum-dispatch", specifier = ">=2.10.0" },
 ]
 
 [package.metadata.requires-dev]
