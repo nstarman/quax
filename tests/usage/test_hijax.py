@@ -37,6 +37,7 @@ from quax.examples.hijax import (  # noqa: E402
     UnitfulArray,
     UnitfulArrayPspec,
     UnitfulArrayTy,
+    unwrap,
 )
 from quax.examples.unitful import kilograms, meters, seconds  # noqa: E402
 from quax.experimental.hijax import add_any_hivalue_hivalue  # noqa: E402
@@ -1564,6 +1565,98 @@ def test_grad_through_custom_linear_solve(no_tracer_leak_check, length):
 
     assert grad.units == PER_METER
     assert jnp.allclose(grad.array, length.array)
+
+
+# `jnp.linalg.solve`: `lu`, `triangular_solve`, `gather` and `dot_general` keep
+# track of the units.
+_A = jnp.array([[4.0, 1.0], [2.0, 3.0]])
+_B = jnp.array([1.0, 2.0])
+
+
+@pytest.mark.parametrize("jit", [False, True], ids=["eager", "jit"])
+@pytest.mark.parametrize(
+    ("a", "b", "units"),
+    [
+        (Unitful(_A, meters), _B, PER_METER),
+        (_A, Unitful(_B, seconds), ((seconds, 1),)),
+        (Unitful(_A, meters), Unitful(_B, seconds), ((meters, -1), (seconds, 1))),
+        (
+            Unitful(_A, meters),
+            Unitful(jnp.eye(2), seconds),
+            ((meters, -1), (seconds, 1)),
+        ),
+    ],
+    ids=["a", "b", "both", "matrix-b"],
+)
+def test_linalg_solve(no_tracer_leak_check, jit, a, b, units):
+    f = quax.quaxify(jnp.linalg.solve)
+    out = (jax.jit(f) if jit else f)(a, b)
+
+    plain = [x.array if isinstance(x, Unitful) else x for x in (a, b)]
+    assert out.units == units
+    assert jnp.allclose(out.array, jnp.linalg.solve(*plain))
+
+
+@pytest.mark.parametrize("jit", [False, True], ids=["eager", "jit"])
+def test_grad_of_linalg_solve_reaches_the_matrix(no_tracer_leak_check, jit):
+    """JAX stops the gradient of the LU factors that `solve` uses, so the
+    matrix's gradient comes from the implicit derivative through `matvec`."""
+
+    def loss(a, b):
+        return quax.quaxify(lambda x, y: jnp.sum(jnp.linalg.solve(x, y)))(a, b).array
+
+    grad = jax.grad(loss, argnums=(0, 1))
+    grad = jax.jit(grad) if jit else grad
+    ga, gb = grad(Unitful(_A, meters), Unitful(_B, seconds))
+    ra, rb = jax.grad(lambda a, b: jnp.sum(jnp.linalg.solve(a, b)), argnums=(0, 1))(
+        _A, _B
+    )
+
+    assert ga.units == PER_METER
+    assert gb.units == ((seconds, -1),)
+    assert jnp.allclose(ga.array, ra)
+    assert jnp.allclose(gb.array, rb)
+
+
+def test_jvp_of_a_solve_whose_matvec_has_a_hijax_constant(no_tracer_leak_check):
+    """`custom_linear_solve`'s implicit derivative, where Quax cannot bind it."""
+
+    def solve(k, k_inv, v):
+        return jax.lax.custom_linear_solve(lambda t: k * t, v, lambda mv, r: k_inv * r)
+
+    k = Unitful(jnp.array([2.0, 4.0]), seconds)
+    k_inv = Unitful(jnp.array([0.5, 0.25]), {seconds: -1})
+    v = Unitful(jnp.array([1.0, 1.0]), meters)
+    zero = Unitful(jnp.zeros(2), {seconds: -1})
+    _, tangent = jax.jvp(quax.quaxify(solve), (k, k_inv, v), (k, zero, v))
+
+    # x = v / k, so dx = dv / k - v dk / k**2, which is 0 here.
+    assert jnp.allclose(tangent.array, 0.0)
+
+
+def test_vmap_of_linalg_solve(no_tracer_leak_check):
+    a = Unitful(jnp.stack([_A, 2 * _A, 3 * _A]), meters)
+    b = Unitful(jnp.stack([_B] * 3), seconds)
+    out = jax.vmap(
+        quax.quaxify(jnp.linalg.solve),
+        in_axes=(MAPPED, MAPPED),
+        out_axes=MAPPED,
+        axis_size=3,
+    )(a, b)
+
+    assert out.units == ((meters, -1), (seconds, 1))
+    assert jnp.allclose(out.array, jax.vmap(jnp.linalg.solve)(a.array, b.array))
+
+
+def test_vmap_of_unwrap_under_jit(no_tracer_leak_check):
+    """`Unwrap`'s batching rule must give the batched array's type, which under
+    a trace is its shape."""
+    q = Unitful(jnp.ones((3, 2)), meters).leaf
+    out = jax.vmap(jax.jit(lambda u: jnp.sum(unwrap(u))), in_axes=MAPPED, axis_size=3)(
+        q
+    )
+
+    assert jnp.allclose(out, 2.0)
 
 
 @jax.custom_batching.custom_vmap

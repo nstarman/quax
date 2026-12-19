@@ -139,8 +139,12 @@ quax.register(jax_core.pvary_p, unwrap=Unitful)(
     lambda q, *, axes: hi.pcast_varying(q, frozenset(axes))
 )
 quax.register(lax.broadcast_in_dim_p, unwrap=Unitful)(
+    # JAX sometimes passes NumPy integers (`jnp.linalg.solve` with a matrix `b`).
     lambda q, *, shape, broadcast_dimensions, sharding=None, **kw: hi.broadcast_in_dim(
-        q, shape, broadcast_dimensions, sharding
+        q,
+        tuple(map(int, shape)),
+        tuple(map(int, broadcast_dimensions)),
+        sharding,
     )
 )
 
@@ -169,3 +173,76 @@ for _collective in (
     lax_parallel.reduce_scatter_p,
 ):
     quax.register(_collective, unwrap=Unitful)(_collective_rule(_collective))
+
+
+# ---------------------------------------------------------------------------
+# Indexing, products and the linear solve (`jnp.linalg.solve`)
+# ---------------------------------------------------------------------------
+# Each binds the primitive on the plain arrays, between `unwrap` and `wrap`, and
+# works out the result's units. JAX's own derivative and batching rules of the
+# primitive then apply, through those of `wrap` and `unwrap`.
+
+
+def _units(x: Any, /) -> Units:
+    return jax.typeof(x).units if isinstance(x, UnitfulArray) else ()
+
+
+def _lo(x: Any, /) -> Any:
+    return hi.unwrap(x) if isinstance(x, UnitfulArray) else x
+
+
+def _keeps_units(primitive: Any, /) -> Any:
+    """A rule for a primitive on one array whose result is made of its elements
+    (reshaping, slicing): the units are kept."""
+
+    def rule(q: Any, /, **params: Any) -> Any:
+        return hi.wrap(primitive.bind(_lo(q), **params), _units(q))
+
+    return rule
+
+
+for _p in (lax.squeeze_p, lax.reshape_p, lax.transpose_p, lax.rev_p, lax.slice_p):
+    quax.register(_p, unwrap=Unitful)(_keeps_units(_p))
+
+
+def _gather(operand: Any, indices: Any, /, **params: Any) -> Any:
+    if isinstance(indices, UnitfulArray):
+        msg = "`gather` indices cannot have units."
+        raise TypeError(msg)
+    return hi.wrap(lax.gather_p.bind(_lo(operand), indices, **params), _units(operand))
+
+
+quax.register(lax.gather_p, unwrap=Unitful)(_gather)
+
+
+def _dot_general(x: Any, y: Any, /, **params: Any) -> Any:
+    out = lax.dot_general_p.bind(_lo(x), _lo(y), **params)
+    return hi.wrap(out, hi.mul_units(_units(x), _units(y)))
+
+
+quax.register(lax.dot_general_p, unwrap=Unitful)(_dot_general)
+
+
+def _lu(a: Any, /) -> Any:
+    # The packed `lu` holds `L` (unit diagonal, so dimensionless) below the
+    # diagonal and `U` (in `a`'s units) on and above it. One array has one unit,
+    # so the packed one is given `a`'s; `triangular_solve` with
+    # `unit_diagonal=True`, which is how `L` is used, ignores them.
+    lu, pivots, permutation = lax.linalg.lu_p.bind(_lo(a))
+    return hi.wrap(lu, _units(a)), pivots, permutation
+
+
+quax.register(lax.linalg.lu_p, unwrap=Unitful)(_lu)
+
+
+def _triangular_solve(a: Any, b: Any, /, *, unit_diagonal: bool, **params: Any) -> Any:
+    # Solves `a x = b` (or `x a = b`): `x` is in `b`'s units over `a`'s. A matrix
+    # with a unit diagonal is dimensionless, whatever units it is given.
+    out = lax.linalg.triangular_solve_p.bind(
+        _lo(a), _lo(b), unit_diagonal=unit_diagonal, **params
+    )
+    a_units = () if unit_diagonal else _units(a)
+    return hi.wrap(out, hi.mul_units(_units(b), hi.inv_units(a_units)))
+
+
+quax.register(lax.linalg.triangular_solve_p, unwrap=Unitful)(_triangular_solve)
