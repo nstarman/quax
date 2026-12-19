@@ -587,30 +587,30 @@ def _bind_on_leaves(
     idx = [i for i, x in enumerate(leaves) if _passes_through(x)]
     arrays = [leaves[i] for i in idx]
     is_hi = [hi_aval(x) is not None for x in arrays]
-    if primitive.multiple_results:
-        if any(is_hi):
-            from .experimental.hijax import _bind_lowered  # noqa: PLC0415
+    if not any(is_hi):
+        out = (
+            primitive.bind(*arrays, **params)
+            if primitive.multiple_results
+            else [_bind_one(primitive, x, params) for x in arrays]
+        )
+    else:
+        # Lazy: the hijax module needs a newer JAX than quax does, so it is only
+        # imported once a hijax operand shows that this JAX has it.
+        from .experimental.hijax import _bind_lowered  # noqa: PLC0415
 
+        if primitive.multiple_results:
             out = _bind_lowered(primitive, arrays, params)
         else:
-            out = primitive.bind(*arrays, **params)
-    else:
-        # One array at a time, so only a hijax one needs its type's lowering.
-        out = [
-            _bind_lowered_one(primitive, x, params)
-            if hi
-            else _bind_one(primitive, x, params)
-            for x, hi in zip(arrays, is_hi, strict=True)
-        ]
+            # One array at a time, so only a hijax one needs its type's lowering.
+            out = [
+                _bind_lowered(primitive, [x], params)[0]
+                if hi
+                else _bind_one(primitive, x, params)
+                for x, hi in zip(arrays, is_hi, strict=True)
+            ]
     for i, o in zip(idx, out, strict=True):
         leaves[i] = o
     return jtu.tree_unflatten(treedef, leaves)
-
-
-def _bind_lowered_one(primitive: jexc.Primitive, x: Any, params: dict[str, Any]) -> Any:
-    from .experimental.hijax import _bind_lowered  # noqa: PLC0415
-
-    return _bind_lowered(primitive, [x], params)[0]
 
 
 def _bind_one(primitive: jexc.Primitive, x: Any, params: dict[str, Any]) -> Any:
@@ -896,12 +896,14 @@ def _host_operands(args: Sequence[Any], /) -> list[Any]:
     hijax array built again by its type's `raise_val` from its plain arrays.
     """
 
-    def leaf(x: Any) -> Any:
-        if hi_aval(x) is None:
-            return x
-        from .experimental.hijax import _for_host  # noqa: PLC0415
+    if not any(hi_aval(x) is not None for x in jtu.tree_leaves(args)):
+        return list(args)
+    # Lazy: the hijax module needs a newer JAX than quax does, so it is only
+    # imported once a hijax operand shows that this JAX has it.
+    from .experimental.hijax import _for_host  # noqa: PLC0415
 
-        return _for_host(x)
+    def leaf(x: Any) -> Any:
+        return x if hi_aval(x) is None else _for_host(x)
 
     return [jtu.tree_map(leaf, a) for a in args]
 
