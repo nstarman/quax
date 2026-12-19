@@ -236,13 +236,21 @@ def _check_carry_stable(before: Any, after: Any, primitive: str) -> None:
         raise TypeError(msg)
 
 
-def _settle_carry(trace: Any, carry: Sequence[Any], primitive: str) -> Any:
+def _settle_carry(
+    trace: Any, carry: Sequence[Any], primitive: str, *, promote: bool
+) -> Any:
     """Trace a loop body until its carry's structure stops changing.
 
     `trace(carry)` traces the body on `carry` and returns `(result, out_carry)`.
-    A wrapper change (a slot materialised, or first written with a `Value`)
-    settles after one more pass, and what settles is what every later iteration
-    sees. Metadata never settles, which `_check_carry_stable` rejects outright.
+    A wrapper change settles after one more pass, and what settles is what every
+    later iteration sees. Metadata never settles, which `_check_carry_stable`
+    rejects outright.
+
+    A slot the body materialises is always retraced as the plain array. A slot
+    that is plain and comes back a `Value` is retraced as that `Value` only if
+    `promote`: `scan` leaves it plain, because that is how autodiff's plain zero
+    accumulator meets a hijax cotangent, which binds as it is but not as the
+    `Value` (its zeros are not the hijax leaf).
 
     Returns the last `result` and the settled carry.
     """
@@ -251,6 +259,10 @@ def _settle_carry(trace: Any, carry: Sequence[Any], primitive: str) -> Any:
         result, out_carry = trace(carry)
         out_carry = tuple(out_carry)
         _check_carry_stable(carry, out_carry, primitive)
+        if not promote:
+            out_carry = tuple(
+                c if _is_value(o) else o for c, o in zip(carry, out_carry, strict=True)
+            )
         if jtu.tree_structure(carry) == jtu.tree_structure(out_carry):
             return result, carry
         carry = out_carry
@@ -315,7 +327,9 @@ def while_quax(
         def trace(vals: tuple[Any, ...]) -> tuple[Any, Any]:
             return jax.make_jaxpr(quax_body_fn, return_shape=True)(*body_consts, *vals)
 
-        quax_body_jaxpr, vals = _settle_carry(trace, init_vals, "lax.while_loop")
+        quax_body_jaxpr, vals = _settle_carry(
+            trace, init_vals, "lax.while_loop", promote=True
+        )
         slots = _materialised_slots(init_vals, vals)
         n_carry = len(jtu.tree_leaves(vals))
         _check_carry_hi_types(
@@ -499,7 +513,9 @@ def scan_quax(*args: ArrayValue | ArrayLike, jaxpr, **kwargs: Any) -> Any:
             )
             return (quax_jaxpr, out), out[: len(carry)]
 
-        (quax_jaxpr, out_shape), settled = _settle_carry(trace, carry, "lax.scan")
+        (quax_jaxpr, out_shape), settled = _settle_carry(
+            trace, carry, "lax.scan", promote=False
+        )
         slots = _materialised_slots(carry, settled)
         nv = len(jtu.tree_leaves(settled))
         _check_carry_hi_types(quax_jaxpr, nc, nv, "lax.scan")
