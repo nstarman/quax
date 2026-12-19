@@ -139,7 +139,11 @@ From a pre-release audit of the primitives Quax has no rule for
   body's; and only when a `Value` is among the operands, since a `shard_map` of
   plain arrays alone is JAX's, which splits a returned `Value` as any pytree.
   Collectives (`psum`, `all_gather`) on a `Value` need a rule of the
-  type's own. The body sees one device's shapes, so a `Value` whose type fixes its
+  type's own; `quax.examples.hijax` registers one for each of `psum`, `pmax`,
+  `pmin`, `ppermute`, `pbroadcast`, `all_gather`, `all_to_all` and
+  `psum_scatter`, which keeps the units
+  ([#330](https://github.com/nstarman/quax/pull/330)). The body sees one
+  device's shapes, so a `Value` whose type fixes its
   shape (a static `shape` field, say) fails inside the body with JAX's shape
   error ([#324](https://github.com/nstarman/quax/pull/324)).
 - `lax.custom_linear_solve` (and so `jnp.linalg.solve`) and

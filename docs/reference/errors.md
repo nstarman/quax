@@ -152,8 +152,9 @@ Messages are quoted from the source of `quax` and `quax.experimental.hijax`.
     varies over.
     **Cause.** JAX checks this promise for a plain `PartitionSpec` only, so the
     example type checks it for its own outputs.
-    **Fix.** Name the axis in the spec. The example type has no `psum` rule,
-    so to reduce over the axis instead, `unwrap` the value, `jax.lax.psum` the
+    **Fix.** Name the axis in the spec, or reduce over the axis first: inside
+    `quaxify`, `jax.lax.psum` keeps the example type's units. On a bare
+    `UnitfulArray`, outside `quaxify`, `unwrap` the value, `jax.lax.psum` the
     array and `wrap` it again in its units.
 
 ## `ImportError`

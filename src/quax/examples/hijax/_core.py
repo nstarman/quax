@@ -20,6 +20,7 @@ import jax
 import jax.lax as lax
 from jax._src import core as jax_core
 from jax._src.ad_util import add_jaxvals_p
+from jax._src.lax import parallel as lax_parallel
 
 import quax
 from quax.experimental.hijax import HiValue
@@ -142,3 +143,29 @@ quax.register(lax.broadcast_in_dim_p, unwrap=Unitful)(
         q, shape, broadcast_dimensions, sharding
     )
 )
+
+
+# `shard_map` collectives move or combine values of one quantity across devices,
+# so the units are unchanged and each is bound on the plain array (see
+# `hi.collective`). `pmean` is `psum` followed by a division, which this example
+# has no rule for.
+def _collective_rule(primitive: Any, /) -> Any:
+    def rule(q: UnitfulArray, /, **params: Any) -> UnitfulArray:
+        return hi.collective(primitive, q, **params)
+
+    return rule
+
+
+for _collective in (
+    lax_parallel.psum_p,
+    lax_parallel.psum_invariant_p,
+    lax_parallel.pmax_p,
+    lax_parallel.pmin_p,
+    lax_parallel.ppermute_p,
+    lax_parallel.pbroadcast_p,
+    lax_parallel.all_gather_p,
+    lax_parallel.all_gather_invariant_p,
+    lax_parallel.all_to_all_p,
+    lax_parallel.reduce_scatter_p,
+):
+    quax.register(_collective, unwrap=Unitful)(_collective_rule(_collective))
