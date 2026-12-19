@@ -198,8 +198,8 @@ From a pre-release audit of the primitives Quax has no rule for
   `while_loop` read them as that array in its first iteration, and `scan`, which
   did not retrace, fed the plain array back into the `Value`'s slot on every
   later one. Both gave wrong results for a `Value` whose leaves are not its
-  materialised array, and a `Zero` carry failed to bind. `scan` now traces its
-  body to a fixed point, as `while_loop` does
+  materialised array, and a `Zero` carry failed to bind. `scan` now retraces
+  its body against a materialised carry, as `while_loop` does
   ([#337](https://github.com/nstarman/quax/pull/337)).
 
 ### hijax fixes and limits
