@@ -751,9 +751,13 @@ def _wrap_tracer(trace: _QuaxTrace, x: Any) -> Any:
 
 
 def _unwrap_tracer(trace: _QuaxTrace, x: Any, /) -> Any:
-    if eqx.is_array_like(x):
-        x = trace.full_raise(x)
     if isinstance(x, _QuaxTracer):
+        # Only a tracer of this trace. One of an enclosing `quaxify` (a `Value`
+        # passed through by a `filter_spec`, say) is returned as it is: it is
+        # still that trace's, and unwrapping it would hand the bare `Value` to
+        # code that expects a tracer.
+        if x._trace.tag is not trace.tag:  # type: ignore[attr-defined]
+            return x
         return x.value.array if type(x.value) is _DenseArrayValue else x.value
     # A hijax value is an opaque leaf, so `tree_map` hands it here whole rather
     # than descending into it. Its components may be our tracers -- a hi
