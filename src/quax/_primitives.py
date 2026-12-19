@@ -26,6 +26,7 @@ from ._compat import (
     example_of,
     hi_aval,
     is_early_inline,
+    is_hi_type,
     JAX_GE_0_12_1,
     jit_p,
     scan_bind_params,
@@ -66,7 +67,7 @@ def jit_quax(
         # every inlined pjit in a quaxified trace, and `quaxify()`'s
         # `module_update_wrapper` (which only exists to copy __wrapped__/__doc__
         # for user introspection) is pure overhead for this transient wrapper.
-        return _Quaxify(jexc.jaxpr_as_fun(jaxpr), True, dynamic=False)(*args)
+        return _Quaxify(jexc.jaxpr_as_fun(jaxpr), True)(*args)
 
     leaves, treedef = jtu.tree_flatten(args)  # remove all Values
 
@@ -92,7 +93,7 @@ def jit_quax(
             # Constructing `_Quaxify` directly (and calling `__call__` unbound)
             # bypasses `quaxify()`'s wrapper and eqx.Module.__call__'s dir() +
             # BoundMethod overhead.
-            fn = _Quaxify(jexc.jaxpr_as_fun(_ref()), True, dynamic=False)
+            fn = _Quaxify(jexc.jaxpr_as_fun(_ref()), True)
             return _Quaxify.__call__(fn, *jtu.tree_unflatten(treedef, x))
 
         jitted = jax.jit(qfun)
@@ -188,8 +189,7 @@ def _hi_type_mismatch(before: Any, after: Any, /) -> "tuple[int, Any, Any] | Non
     it stays allowed, as it was.
     """
     for i, (b, a) in enumerate(zip(before, after, strict=True)):
-        hi = getattr(b, "is_high", False) and getattr(a, "is_high", False)
-        if hi and b != a:
+        if is_hi_type(b) and is_hi_type(a) and b != a:
             return i, b, a
     return None
 
@@ -385,7 +385,7 @@ def _scan_step_type(x: Any, length: int) -> Any:
     `lax.scan` uses).
     """
     aval = typeof(x)
-    if getattr(aval, "is_high", False):
+    if is_hi_type(aval):
         return core.mapped_leading_aval(length, aval)  # a HiType
     # The aval rather than a `ShapeDtypeStruct`, which would drop the manual
     # mesh axes `x` varies over inside `shard_map`.
@@ -512,7 +512,7 @@ def remat_quax(
 
     if not JAX_GE_0_12_1 and any(hi_aval(x) is not None for x in leaves):
         fn = jexc.jaxpr_as_fun(ClosedJaxpr(jaxpr, ()))
-        return _Quaxify(fn, True, dynamic=False)(*args)
+        return _Quaxify(fn, True)(*args)
 
     if not any(_is_value(x) for x in args):  # nothing to quaxify
         return remat_p.bind(*args, jaxpr=jaxpr, prevent_cse=prevent_cse, **params)
@@ -524,7 +524,7 @@ def remat_quax(
 
         @no_type_check  # for beartype
         def quax_fn(*flat: Any) -> Any:
-            body = _Quaxify(fn, True, dynamic=False)
+            body = _Quaxify(fn, True)
             return _Quaxify.__call__(body, *jtu.tree_unflatten(treedef, flat))
 
         closed, out_shape = jax.make_jaxpr(quax_fn, return_shape=True)(*leaves)
@@ -695,7 +695,7 @@ del _prim, _rule
 
 def _example_of(aval: Any, /) -> Any:
     """An argument of type `aval` to trace with: a hijax zero, or a shape."""
-    if getattr(aval, "is_high", False):
+    if is_hi_type(aval):
         return aval.vspace_zero()
     return example_of(aval)
 
@@ -716,7 +716,7 @@ def _quaxify_jaxpr(jaxpr: ClosedJaxpr, consts: Any, ins: Any) -> tuple[Any, ...]
     def flat_fn(*flat: Any) -> list[Any]:
         c = jtu.tree_unflatten(c_tree, flat[:nc])
         i = jtu.tree_unflatten(i_tree, flat[nc:])
-        out = _Quaxify(jexc.jaxpr_as_fun(jaxpr), True, dynamic=False)(*c, *i)
+        out = _Quaxify(jexc.jaxpr_as_fun(jaxpr), True)(*c, *i)
         out_leaves, out_tree = jtu.tree_flatten(list(out))
         out_trees.append(out_tree)
         return out_leaves
@@ -737,8 +737,7 @@ def _leaf_avals(values: Any, /) -> list[Any]:
     out: list[Any] = []
     for x in jtu.tree_leaves(values):
         aval = x if isinstance(x, jax.ShapeDtypeStruct) else typeof(x)
-        is_high = getattr(aval, "is_high", False)
-        out.append(aval if is_high else (tuple(aval.shape), aval.dtype))
+        out.append(aval if is_hi_type(aval) else (tuple(aval.shape), aval.dtype))
     return out
 
 
@@ -762,7 +761,7 @@ def _implicit_solve(
     x_trees: list[Any] = []
 
     def solve_flat(s_l: list[Any], b_l: list[Any]) -> list[Any]:
-        x = _Quaxify(jexc.jaxpr_as_fun(solve), True, dynamic=False)(
+        x = _Quaxify(jexc.jaxpr_as_fun(solve), True)(
             *jtu.tree_unflatten(s_tree, s_l), *jtu.tree_unflatten(b_tree, b_l)
         )
         x_leaves, x_tree = jtu.tree_flatten(list(x))
@@ -770,7 +769,7 @@ def _implicit_solve(
         return x_leaves
 
     def matvec_flat(c_l: list[Any], x_l: list[Any]) -> list[Any]:
-        out = _Quaxify(jexc.jaxpr_as_fun(matvec), True, dynamic=False)(
+        out = _Quaxify(jexc.jaxpr_as_fun(matvec), True)(
             *jtu.tree_unflatten(mv_tree, c_l), *jtu.tree_unflatten(x_trees[-1], x_l)
         )
         return jtu.tree_leaves(list(out))
@@ -879,7 +878,7 @@ def custom_vmap_quax(
 
     def body(*flat: Any) -> list[Any]:
         values = jtu.tree_unflatten(values_tree, flat)
-        out = _Quaxify(core.jaxpr_as_fun(call), True, dynamic=False)(*values)
+        out = _Quaxify(core.jaxpr_as_fun(call), True)(*values)
         out_leaves, tree = jtu.tree_flatten(list(out))
         out_trees.append(tree)
         return out_leaves
@@ -904,7 +903,7 @@ def custom_vmap_quax(
                 axis_size, list(all_batched), *jtu.tree_unflatten(in_tree, vals)
             )
 
-        out, out_batched = _Quaxify(run, True, dynamic=False)(*values)
+        out, out_batched = _Quaxify(run, True)(*values)
         out_leaves, leaf_flags = [], []
         for v, b in zip(
             jtu.tree_leaves(out, is_leaf=_is_value),

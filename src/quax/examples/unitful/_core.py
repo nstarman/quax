@@ -117,11 +117,6 @@ def broadcast_in_dim_unitful(operand: Unitful, **kwargs):
     return Unitful(new_arr, operand.units)
 
 
-@quax.register(jax.lax.copy_p)
-def copy_unitful(x: Unitful, **kw: Any) -> Unitful:
-    return Unitful(jax.lax.copy_p.bind(x.array, **kw), x.units)
-
-
 @quax.register(jax.lax.select_n_p)
 def select_n_unitful(which: ArrayLike, *cases: Unitful, **kw: Any) -> Unitful:
     units = cases[0].units

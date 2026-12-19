@@ -41,7 +41,7 @@ import jax.extend.core as jexc
 from jax._src.ad_util import add_jaxvals_p
 from jaxtyping import ArrayLike
 
-from .._compat import hi_aval, JAX_VERSION
+from .._compat import hi_aval, is_hi_type, JAX_VERSION
 from .._dispatch import _bind_dense_directly, _default_process, register
 from .._quaxify import quaxify
 from .._values import ArrayValue, Value, ValueLike
@@ -465,7 +465,7 @@ def _for_host(x: Any, /) -> Any:
 
 def _zero_of(aval: Any, /) -> Any:
     """A zero of `aval`: the hijax type's own, or a plain array's."""
-    if getattr(aval, "is_high", False):
+    if is_hi_type(aval):
         return aval.vspace_zero()
     return jax.numpy.zeros(aval.shape, aval.dtype)
 
@@ -549,7 +549,7 @@ class _CustomVmapCall(HiPrim):  # pyright: ignore[reportGeneralTypeIssues, repor
         for y, b in zip(out, out_batched, strict=True):
             if not b:
                 out_dims.append(None)
-            elif getattr(jax.typeof(y), "is_high", False):
+            elif is_hi_type(jax.typeof(y)):
                 spec = specs.get(type(jax.typeof(y)))
                 if spec is None:
                     msg = (
