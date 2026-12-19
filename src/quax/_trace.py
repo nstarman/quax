@@ -230,50 +230,31 @@ class _QuaxTrace(
         # Default: wrap arrays into a Value and return a tracer.
         return _QuaxTracer(self, _wrap_if_array(val))
 
-    if JAX_GE_0_9_2:
-        # In JAX v0.9.2+ (PR https://github.com/jax-ml/jax/pull/35730) JAX was
-        # changed to have an extra argument -- `avals` -- in bind_with_trace
-        # before params.
-
-        def process_custom_jvp_call(
-            self, primitive, fun, jvp, tracers, *, symbolic_zeros
-        ) -> "list[_QuaxTracer]":
-            # Each `t.value` will be some `Value`, and thus a PyTree. Here we
-            # flatten the `Value`-ness away.
-            in_leaves, in_treedef = jtu.tree_flatten(
-                [self.to_value(t) for t in tracers]
-            )
-            fun, out_treedef1 = _custom_jvp_fun_wrap(fun, self.tag, in_treedef)
-            jvp, out_treedef2 = _custom_jvp_jvp_wrap(jvp, self.tag, in_treedef)
+    def process_custom_jvp_call(
+        self, primitive, fun, jvp, tracers, *, symbolic_zeros
+    ) -> "list[_QuaxTracer]":
+        # Each `t.value` will be some `Value`, and thus a PyTree. Here we
+        # flatten the `Value`-ness away.
+        in_leaves, in_treedef = jtu.tree_flatten([self.to_value(t) for t in tracers])
+        fun, out_treedef1 = _custom_jvp_fun_wrap(fun, self.tag, in_treedef)
+        jvp, out_treedef2 = _custom_jvp_jvp_wrap(jvp, self.tag, in_treedef)
+        if JAX_GE_0_9_2:
+            # JAX 0.9.2 (https://github.com/jax-ml/jax/pull/35730) passes the
+            # subfunctions as a param, and the input avals before the params.
             avals = tuple(x.aval if type(x) is SZ else typeof(x) for x in in_leaves)
             params = dict(subfuns=(fun, jvp), symbolic_zeros=symbolic_zeros)
             out_leaves = primitive.bind_with_trace(
                 self.parent_trace, tuple(in_leaves), avals, params
             )
-            _, out_treedef = lu.merge_linear_aux(out_treedef1, out_treedef2)
-            out_values = jtu.tree_unflatten(out_treedef, out_leaves)
-            return [_QuaxTracer(self, x) for x in out_values]
-
-    else:
-
-        def process_custom_jvp_call(
-            self, primitive, fun, jvp, tracers, *, symbolic_zeros
-        ) -> "list[_QuaxTracer]":
-            # Each `t.value` will be some `Value`, and thus a PyTree. Here we
-            # flatten the `Value`-ness away.
-            in_leaves, in_treedef = jtu.tree_flatten(
-                [self.to_value(t) for t in tracers]
-            )
-            fun, out_treedef1 = _custom_jvp_fun_wrap(fun, self.tag, in_treedef)
-            jvp, out_treedef2 = _custom_jvp_jvp_wrap(jvp, self.tag, in_treedef)
+        else:
             out_leaves = primitive.bind_with_trace(
                 self.parent_trace,
                 (fun, jvp, *in_leaves),
                 dict(symbolic_zeros=symbolic_zeros),
             )
-            _, out_treedef = lu.merge_linear_aux(out_treedef1, out_treedef2)
-            out_values = jtu.tree_unflatten(out_treedef, out_leaves)
-            return [_QuaxTracer(self, x) for x in out_values]
+        _, out_treedef = lu.merge_linear_aux(out_treedef1, out_treedef2)
+        out_values = jtu.tree_unflatten(out_treedef, out_leaves)
+        return [_QuaxTracer(self, x) for x in out_values]
 
     def process_custom_vjp_call(
         self, primitive, fun, fwd, bwd, tracers, *, out_trees, symbolic_zeros
@@ -493,11 +474,10 @@ def _check_body_values(ans: Any, specs: Any, /) -> None:
     """
     leaves = _flat_tree_vals(ans)
     specs = list(specs)
-    is_value = lambda x: isinstance(x, Value)  # noqa: E731
-    nodes = jtu.tree_leaves(jtu.tree_unflatten(ans.tree, leaves), is_leaf=is_value)
+    nodes = jtu.tree_leaves(jtu.tree_unflatten(ans.tree, leaves), is_leaf=_is_value)
     index = jtu.tree_unflatten(ans.tree, range(len(leaves)))
-    for node, idx in zip(nodes, jtu.tree_leaves(index, is_leaf=is_value), strict=True):
-        if not is_value(node) or not (positions := jtu.tree_leaves(idx)):
+    for node, idx in zip(nodes, jtu.tree_leaves(index, is_leaf=_is_value), strict=True):
+        if not _is_value(node) or not (positions := jtu.tree_leaves(idx)):
             continue
         if _splits(spec := specs[positions[0]]):
             _check_layout(node, spec, "an output")

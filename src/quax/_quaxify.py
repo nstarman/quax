@@ -48,7 +48,6 @@ class _Quaxify(eqx.Module, Generic[CT], metaclass=_FastModuleMeta):
     # `dir(self)` scan etc.), which otherwise costs ~40 µs per construction.
     fn: CT
     filter_spec: PyTree[bool | Callable[[Any], bool]]
-    dynamic: bool = eqx.field(static=True)
 
     @property
     def __wrapped__(self) -> CT:
@@ -141,4 +140,4 @@ def quaxify(
         nested `quax.quaxify`. See the
         [advanced tutorial](../examples/redispatch.ipynb).
     """
-    return cast(CT, eqx.module_update_wrapper(_Quaxify(fn, filter_spec, dynamic=False)))
+    return cast(CT, eqx.module_update_wrapper(_Quaxify(fn, filter_spec)))
