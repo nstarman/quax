@@ -192,6 +192,15 @@ From a pre-release audit of the primitives Quax has no rule for
   there (JAX's `custom_vmap` has none even for plain arrays), and `jax.vmap` of
   a derivative batches the body rather than the rule
   ([#332](https://github.com/nstarman/quax/pull/332)).
+- A `lax.scan`, `lax.while_loop` or `lax.fori_loop` carry that the body
+  materialises (a `Value` with no rule there) starts the loop as the array it
+  materialises to. The loop used to be bound on the `Value`'s own leaves:
+  `while_loop` read them as that array in its first iteration, and `scan`, which
+  did not retrace, fed the plain array back into the `Value`'s slot on every
+  later one. Both gave wrong results for a `Value` whose leaves are not its
+  materialised array, and a `Zero` carry failed to bind. `scan` now traces its
+  body to a fixed point, as `while_loop` does
+  ([#337](https://github.com/nstarman/quax/pull/337)).
 
 ### hijax fixes and limits
 
