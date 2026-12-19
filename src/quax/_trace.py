@@ -415,6 +415,11 @@ def _spec_axes(entry: Any, /) -> tuple[Any, ...]:
     return tuple(entry) if isinstance(entry, tuple) else (entry,)
 
 
+def _splits(spec: Any, /) -> bool:
+    """Whether `spec` is a `PartitionSpec` that splits along some mesh axis."""
+    return isinstance(spec, PartitionSpec) and any(map(_spec_axes, spec))
+
+
 def _local_shape(shape: tuple[int, ...], spec: Any, mesh: Any, /) -> tuple[int, ...]:
     """The per-device shape of an array of `shape` split by `spec` over `mesh`."""
     sizes = dict(mesh.shape)
@@ -423,6 +428,23 @@ def _local_shape(shape: tuple[int, ...], spec: Any, mesh: Any, /) -> tuple[int, 
         for name in _spec_axes(entry):
             out[i] //= sizes[name]
     return tuple(out)
+
+
+def _check_layout(value: Any, spec: Any, where: str, /) -> None:
+    """Refuse to split `value` by `spec` unless its arrays are laid out like it.
+
+    Quax gives each array of a `Value` the `Value`'s spec, which is only right
+    for an array of the `Value`'s own shape.
+    """
+    shape = tuple(value.aval().shape)
+    for leaf in jtu.tree_leaves(value):
+        if (leaf_shape := tuple(typeof(leaf).shape)) != shape:
+            why = f"it holds an array of shape {leaf_shape}, not {shape}"
+            raise NotImplementedError(
+                _SHARD_MAP_LAYOUT.format(
+                    where=where, cls=type(value).__name__, spec=spec, why=why
+                )
+            )
 
 
 _SHARD_MAP_LAYOUT: Final = (
@@ -440,33 +462,21 @@ def _leaf_specs(values: Sequence[Any], specs: Any, mesh: Any, where: str) -> lis
     (a LoRA factor, say) can only be replicated, so the `Value`'s spec must be
     too. A `Value` whose shape is not its arrays' (`Zero` keeps its shape as a
     static field) would keep the global shape inside the body, so it too must be
-    replicated.
+    replicated. A hijax spec (`HiPspec`) is the hijax type's to interpret.
     """
     out: list[Any] = []
     for value, spec in zip(values, specs, strict=True):
         leaves = jtu.tree_leaves(value)
-        if type(value) is _DenseArrayValue or not isinstance(spec, PartitionSpec):
-            # A hijax spec (`HiPspec`) is the hijax type's to interpret.
-            out.extend([spec] * len(leaves))
-            continue
-        shape = tuple(value.aval().shape)
-        replicated = all(not _spec_axes(e) for e in tuple(spec))
-        if not replicated:
-            if _local_shape(shape, spec, mesh) != shape and not leaves:
+        if type(value) is not _DenseArrayValue and _splits(spec):
+            shape = tuple(value.aval().shape)
+            if not leaves and _local_shape(shape, spec, mesh) != shape:
                 why = "it has no arrays, so its shape cannot follow the split"
                 raise NotImplementedError(
                     _SHARD_MAP_LAYOUT.format(
                         where=where, cls=type(value).__name__, spec=spec, why=why
                     )
                 )
-            for leaf in leaves:
-                if (leaf_shape := tuple(typeof(leaf).shape)) != shape:
-                    why = f"it holds an array of shape {leaf_shape}, not {shape}"
-                    raise NotImplementedError(
-                        _SHARD_MAP_LAYOUT.format(
-                            where=where, cls=type(value).__name__, spec=spec, why=why
-                        )
-                    )
+            _check_layout(value, spec, where)
         out.extend([spec] * len(leaves))
     return out
 
@@ -489,20 +499,8 @@ def _check_body_values(ans: Any, specs: Any, /) -> None:
     for node, idx in zip(nodes, jtu.tree_leaves(index, is_leaf=is_value), strict=True):
         if not is_value(node) or not (positions := jtu.tree_leaves(idx)):
             continue
-        spec = specs[positions[0]]
-        if not isinstance(spec, PartitionSpec) or not any(
-            _spec_axes(e) for e in tuple(spec)
-        ):
-            continue
-        shape = tuple(node.aval().shape)
-        for leaf in jtu.tree_leaves(node):
-            if (leaf_shape := tuple(typeof(leaf).shape)) != shape:
-                why = f"it holds an array of shape {leaf_shape}, not {shape}"
-                raise NotImplementedError(
-                    _SHARD_MAP_LAYOUT.format(
-                        where="an output", cls=type(node).__name__, spec=spec, why=why
-                    )
-                )
+        if _splits(spec := specs[positions[0]]):
+            _check_layout(node, spec, "an output")
 
 
 class _held_trace:  # noqa: N801

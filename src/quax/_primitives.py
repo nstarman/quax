@@ -2,6 +2,8 @@
 
 __all__ = ()
 
+import dataclasses
+import itertools
 import weakref
 from collections.abc import Sequence
 from typing import Any, Final, no_type_check
@@ -808,39 +810,32 @@ def linear_solve_quax(*args: Any, const_lengths: Any, jaxprs: Any) -> Any:
     `custom_linear_solve` cannot type under `jit`), the quaxified `solve` is
     called directly: the same values, differentiated through the solver itself.
     """
-    split = [0]
-    for n in const_lengths:
-        split.append(split[-1] + n)
-    mv_c, vm_c, s_c, ts_c = (
-        list(args[a:b]) for a, b in zip(split[:-1], split[1:], strict=True)
-    )
-    b = list(args[split[-1] :])
-    nb = len(b)
+    ends = list(itertools.accumulate(const_lengths, initial=0))
+    mv_c, vm_c, s_c, ts_c = (list(args[a:b]) for a, b in itertools.pairwise(ends))
+    b = list(args[ends[-1] :])
 
     def inline() -> Any:
         return _implicit_solve(jaxprs.matvec, jaxprs.solve, mv_c, s_c, b)
 
-    if any(hi_aval(x) is not None for x in jtu.tree_leaves((args,))):
+    if any(hi_aval(x) is not None for x in jtu.tree_leaves(args)):
         # JAX's `custom_linear_solve` cannot type a hijax operand under `jit`
         # (its abstract evaluation calls `ShapedArray.update` on every `b`).
         return inline()
-    s_jaxpr, s_args, s_out = _quaxify_jaxpr(jaxprs.solve, s_c, b)
-    x = s_out[:nb]
-    if _leaf_avals(x) != _leaf_avals(b) or any(
-        getattr(a, "is_high", False) for a in _leaf_avals(s_out)
-    ):
+    # Every function must map into `b`'s vector space. `b` holds no hijax array
+    # here, so this also sends a solution that became hijax down `inline`.
+    b_avals = _leaf_avals(b)
+    s_jaxpr, s_args, x = _quaxify_jaxpr(jaxprs.solve, s_c, b)
+    if _leaf_avals(x) != b_avals:
         return inline()
     mv_jaxpr, mv_args, mv_out = _quaxify_jaxpr(jaxprs.matvec, mv_c, x)
-    if _leaf_avals(mv_out) != _leaf_avals(b):
+    if _leaf_avals(mv_out) != b_avals:
         return inline()
     if jaxprs.transpose_solve is None:
         vm_jaxpr, vm_args, ts_jaxpr, ts_args = None, [], None, []
     else:
         vm_jaxpr, vm_args, vm_out = _quaxify_jaxpr(jaxprs.vecmat, vm_c, b)
         ts_jaxpr, ts_args, ts_out = _quaxify_jaxpr(jaxprs.transpose_solve, ts_c, x)
-        if _leaf_avals(vm_out) != _leaf_avals(b) or _leaf_avals(
-            ts_out[:nb]
-        ) != _leaf_avals(b):
+        if not (_leaf_avals(vm_out) == _leaf_avals(ts_out) == b_avals):
             return inline()
 
     tuple_cls = type(const_lengths)
@@ -853,7 +848,7 @@ def linear_solve_quax(*args: Any, const_lengths: Any, jaxprs: Any) -> Any:
         const_lengths=tuple_cls(len(mv_args), len(vm_args), len(s_args), len(ts_args)),
         jaxprs=tuple_cls(mv_jaxpr, vm_jaxpr, s_jaxpr, ts_jaxpr),
     )
-    return jtu.tree_unflatten(jtu.tree_structure(list(s_out)), out_leaves)
+    return jtu.tree_unflatten(jtu.tree_structure(list(x)), out_leaves)
 
 
 _bind_dense_directly(jax.lax.linear_solve_p, linear_solve_quax)
@@ -896,8 +891,8 @@ def custom_vmap_quax(
         for n in counts:
             batched = any(in_batched[i : i + n])
             flags.append(batched)
-            for j in range(i, i + n) if batched else ():
-                if not in_batched[j]:
+            for j in range(i, i + n):
+                if batched and not in_batched[j]:
                     x = flat_list[j]
                     flat_list[j] = jnp.broadcast_to(x, (axis_size, *jnp.shape(x)))
             i += n
@@ -910,13 +905,15 @@ def custom_vmap_quax(
             )
 
         out, out_batched = _Quaxify(run, True, dynamic=False)(*values)
-        out_values = jtu.tree_leaves(out, is_leaf=_is_value)
-        out_flags = jtu.tree_leaves(out_batched)
         out_leaves, leaf_flags = [], []
-        for v, b in zip(out_values, out_flags, strict=True):
-            n = len(jtu.tree_leaves(v))
-            out_leaves.extend(jtu.tree_leaves(v))
-            leaf_flags.extend([b] * n)
+        for v, b in zip(
+            jtu.tree_leaves(out, is_leaf=_is_value),
+            jtu.tree_leaves(out_batched),
+            strict=True,
+        ):
+            v_leaves = jtu.tree_leaves(v)
+            out_leaves += v_leaves
+            leaf_flags += [b] * len(v_leaves)
         return out_leaves, leaf_flags
 
     if any(hi_aval(x) is not None for x in leaves):
@@ -960,6 +957,7 @@ def _host_operands(args: Sequence[Any], /) -> list[Any]:
     return [jtu.tree_map(leaf, a) for a in args]
 
 
+@dataclasses.dataclass(frozen=True, slots=True, weakref_slot=True)
 class _HostCallback:
     """`callback`, called with its operands rebuilt from their flat arrays.
 
@@ -968,24 +966,11 @@ class _HostCallback:
     new closure on every call would compile the callback again each time.
     """
 
-    __slots__ = ("__weakref__", "callback", "tree")
-
-    def __init__(self, callback: Any, tree: Any) -> None:
-        self.callback = callback
-        self.tree = tree
+    callback: Any
+    tree: Any
 
     def __call__(self, *host: Any) -> Any:
         return self.callback(*jtu.tree_unflatten(self.tree, host))
-
-    def __eq__(self, other: object) -> bool:
-        return (
-            type(other) is _HostCallback
-            and self.callback == other.callback
-            and self.tree == other.tree
-        )
-
-    def __hash__(self) -> int:
-        return hash((self.callback, self.tree))
 
 
 def _callback_rule(primitive: jexc.Primitive, /) -> Any:

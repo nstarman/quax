@@ -308,7 +308,23 @@ _bind_dense_directly(
 # ---------------------------------------------------------------------------
 
 
-class _LoweredBind(HiPrim):  # pyright: ignore[reportGeneralTypeIssues, reportUntypedBaseClass]
+class _NoResiduals(HiPrim):  # pyright: ignore[reportGeneralTypeIssues, reportUntypedBaseClass]
+    """A hi primitive whose derivative does not depend on its operands' values.
+
+    So reverse mode and `linearize` keep no residuals.
+    """
+
+    def vjp_fwd(self, nzs_in: Any, *primals: Any) -> Any:
+        return self(*primals), None
+
+    def lin(self, nzs_in: Any, *primals: Any) -> Any:
+        return self(*primals), ()
+
+    def transpose(self, out_ct: Any, *maybe_accums: Any) -> None:
+        self.vjp_bwd(None, out_ct, *maybe_accums)
+
+
+class _LoweredBind(_NoResiduals):
     """Bind a value-preserving primitive through a hijax type's own lowering.
 
     `stop_gradient`, `optimization_barrier`, `name` (`checkpoint_name`) and
@@ -367,30 +383,21 @@ class _LoweredBind(HiPrim):  # pyright: ignore[reportGeneralTypeIssues, reportUn
             return self(*primals), self._zero_tangents()
         return self(*primals), self._again([instantiate_zeros(t) for t in tangents])
 
-    def vjp_fwd(self, nzs_in: Any, *primals: Any) -> Any:
-        return self(*primals), None
-
     def vjp_bwd_retval(self, res: Any, g: Any) -> Any:
         if self._stops_gradient:
             return (None,) * len(self.in_avals)  # no cotangent reaches the input
         return tuple(instantiate_zeros(x) for x in g)
-
-    def lin(self, nzs_in: Any, *primals: Any) -> Any:
-        return self(*primals), ()
 
     def linearized(self, residuals: Any, *tangents: Any) -> Any:
         if self._stops_gradient:
             return self._zero_tangents()
         return self._again([instantiate_zeros(t) for t in tangents])
 
-    def transpose(self, out_ct: Any, *maybe_accums: Any) -> None:
-        self.vjp_bwd(None, out_ct, *maybe_accums)
-
     def batch(self, axis_data: Any, args: Any, dims: Any) -> Any:
         return self._again(args), dims
 
 
-class _Lower(HiPrim):  # pyright: ignore[reportGeneralTypeIssues, reportUntypedBaseClass]
+class _Lower(_NoResiduals):
     """A hijax value's plain arrays, from `HiType.lower_val`, as a hi primitive.
 
     A callback (`jax.debug.print`, `pure_callback`, ...) hands its operands to
@@ -416,20 +423,11 @@ class _Lower(HiPrim):  # pyright: ignore[reportGeneralTypeIssues, reportUntypedB
         del tangents
         return self(*primals), self._zeros()
 
-    def vjp_fwd(self, nzs_in: Any, *primals: Any) -> Any:
-        return self(*primals), None
-
     def vjp_bwd_retval(self, res: Any, g: Any) -> Any:
         return (None,)
 
-    def lin(self, nzs_in: Any, *primals: Any) -> Any:
-        return self(*primals), ()
-
     def linearized(self, residuals: Any, *tangents: Any) -> Any:
         return self._zeros()
-
-    def transpose(self, out_ct: Any, *maybe_accums: Any) -> None:
-        self.vjp_bwd(None, out_ct, *maybe_accums)
 
     def batch(self, axis_data: Any, args: Any, dims: Any) -> Any:
         # Assumes, as for every type in `quax.examples.hijax`, that each plain
