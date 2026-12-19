@@ -88,6 +88,12 @@ From working through the known limitations below
   `in_specs` is inferred from the argument's sharding), with `grad` inside and
   across the `shard_map` (a replicated operand's cotangent is summed over the
   devices, like a plain array's).
+- `quax.examples.hijax` registers `dot_general` (`@`), `gather` (indexing),
+  `squeeze`, `reshape`, `transpose`, `rev`, `slice`, `lu` and
+  `triangular_solve`, so `jnp.linalg.solve` runs on a `Unitful` matrix or
+  right-hand side, with `jit`, `grad` and `vmap`. Its `Unwrap` primitive, under
+  `jax.vmap` of a jitted function, gave the result an element's shape rather
+  than the batch's ([#334](https://github.com/nstarman/quax/pull/334)).
 
 From a second audit of the hijax support
 ([#320](https://github.com/nstarman/quax/pull/320)):
@@ -162,6 +168,13 @@ From a pre-release audit of the primitives Quax has no rule for
   `Value` that is only partly batched (one LoRA factor, say) is broadcast so
   that the `custom_vmap` rule sees all of its arrays batched
   ([#326](https://github.com/nstarman/quax/pull/326)).
+- Where Quax calls the quaxified `solve` of a `custom_linear_solve` directly
+  (a hijax operand, or a `solve` whose arrays differ from the right-hand
+  side's), it now gives it the implicit derivative. Before, it differentiated
+  through `solve` alone, which drops what `matvec`'s constants contribute: the
+  gradient of `jnp.linalg.solve` with respect to a hijax matrix was zero,
+  because JAX stops the gradient of the LU factors `solve` uses
+  ([#334](https://github.com/nstarman/quax/pull/334)).
 - `jax.debug.print`, `jax.debug.callback`, `jax.pure_callback` and
   `io_callback` hand the callback each `quax.Value` as itself, with its arrays
   on the host; they used to materialise it, which `LoraArray` and a `HiValue`

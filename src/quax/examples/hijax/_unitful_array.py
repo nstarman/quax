@@ -743,7 +743,11 @@ class Unwrap(_Differentiable):
 
     def batch(self, axis_data: Any, args: Any, dims: Any) -> Any:
         (q,), (d,) = args, dims
-        return self(q), (None if d is None else 0)
+        if d is None:
+            return self(q), None
+        # Of the batched type: `self` is typed for one element, which under a
+        # trace would give the result an element's shape.
+        return unwrap(q), 0
 
 
 class Add(_Differentiable):

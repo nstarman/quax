@@ -740,6 +740,58 @@ def _leaf_avals(values: Any, /) -> list[Any]:
     return out
 
 
+def _implicit_solve(
+    matvec: Any, solve: Any, mv_c: list[Any], s_c: list[Any], b: list[Any], /
+) -> Any:
+    """The quaxified `solve` on `b`, with the implicit derivative of a linear solve.
+
+    Called where `custom_linear_solve` cannot be bound again. Its derivative
+    is the one `custom_linear_solve` gives: for `matvec(x) = b`, the tangent of
+    `x` is `solve(db - dmatvec(x))`, where `dmatvec` is `matvec`'s derivative
+    in its own constants. `solve`'s constants get none: JAX stops their
+    gradient (the LU factors of `jnp.linalg.solve`, say), so differentiating
+    through `solve` alone would lose `matvec`'s dependence on them. The tangent
+    is a call to `solve` again, so reverse mode needs `solve` to be
+    transposable (not a `while_loop`).
+    """
+    mv_leaves, mv_tree = jtu.tree_flatten(mv_c)
+    s_leaves, s_tree = jtu.tree_flatten(s_c)
+    b_leaves, b_tree = jtu.tree_flatten(b)
+    x_trees: list[Any] = []
+
+    def solve_flat(s_l: list[Any], b_l: list[Any]) -> list[Any]:
+        x = _Quaxify(jexc.jaxpr_as_fun(solve), True, dynamic=False)(
+            *jtu.tree_unflatten(s_tree, s_l), *jtu.tree_unflatten(b_tree, b_l)
+        )
+        x_leaves, x_tree = jtu.tree_flatten(list(x))
+        x_trees.append(x_tree)
+        return x_leaves
+
+    def matvec_flat(c_l: list[Any], x_l: list[Any]) -> list[Any]:
+        out = _Quaxify(jexc.jaxpr_as_fun(matvec), True, dynamic=False)(
+            *jtu.tree_unflatten(mv_tree, c_l), *jtu.tree_unflatten(x_trees[-1], x_l)
+        )
+        return jtu.tree_leaves(list(out))
+
+    @jax.custom_jvp
+    def implicit(mv_l: list[Any], s_l: list[Any], b_l: list[Any]) -> list[Any]:
+        return solve_flat(s_l, b_l)
+
+    @implicit.defjvp
+    def implicit_jvp(primals: Any, tangents: Any) -> Any:
+        mv_l, s_l, b_l = primals
+        dmv, _, db = tangents
+        x = implicit(mv_l, s_l, b_l)
+        _, dmv_x = jax.jvp(lambda c: matvec_flat(c, x), (mv_l,), (dmv,))
+        # On the arrays (a hijax one through its own `-`), as `b` and
+        # `matvec(x)` have the same arrays.
+        rhs = [u - v for u, v in zip(db, dmv_x, strict=True)]
+        return x, solve_flat(s_l, rhs)
+
+    out = implicit(mv_leaves, s_leaves, b_leaves)
+    return jtu.tree_unflatten(x_trees[-1], out)
+
+
 @register(jax.lax.linear_solve_p)
 def linear_solve_quax(*args: Any, const_lengths: Any, jaxprs: Any) -> Any:
     """Quax handler for `lax.custom_linear_solve` (and so `jnp.linalg.solve`).
@@ -766,7 +818,7 @@ def linear_solve_quax(*args: Any, const_lengths: Any, jaxprs: Any) -> Any:
     nb = len(b)
 
     def inline() -> Any:
-        return _Quaxify(jexc.jaxpr_as_fun(jaxprs.solve), True, dynamic=False)(*s_c, *b)
+        return _implicit_solve(jaxprs.matvec, jaxprs.solve, mv_c, s_c, b)
 
     if any(hi_aval(x) is not None for x in jtu.tree_leaves((args,))):
         # JAX's `custom_linear_solve` cannot type a hijax operand under `jit`

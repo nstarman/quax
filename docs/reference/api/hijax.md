@@ -24,9 +24,18 @@ operation is an error rather than a silent loss of units.
 | `integer_pow_p` | one `Unitful` | the operand's, exponents multiplied |
 | `reduce_sum_p` | one `Unitful` | the operand's |
 | `broadcast_in_dim_p` | one `Unitful` | the operand's |
+| `squeeze_p`, `reshape_p`, `transpose_p`, `rev_p`, `slice_p` | one `Unitful` | the operand's |
+| `gather_p` | a `Unitful` operand, plain indices | the operand's |
+| `dot_general_p` | two `Unitful`s, or a `Unitful` and an array | product of the operands' |
+| `lu_p` | one `Unitful` | the packed factors get the operand's (pivots and permutation are plain) |
+| `triangular_solve_p` | two `Unitful`s, or a `Unitful` and an array | the right-hand side's over the matrix's; with `unit_diagonal=True` the matrix counts as dimensionless |
 
-`jnp.sum`, `**`, `*` and `+` therefore work; `-`, `/`, `<`, `jnp.where`,
-`jnp.copy` and `jnp.mean` raise.
+`jnp.sum`, `**`, `*`, `+`, `@`, indexing, `.T`, reshaping and
+`jnp.linalg.solve` therefore work; `-`, `/`, `<`, `jnp.where`, `jnp.copy` and
+`jnp.mean` raise. `lu` packs the dimensionless `L` and the `U` in the
+operand's units into one array, which can carry only one unit: it is given the
+operand's, and a `triangular_solve` with a unit diagonal, which is how `L` is
+used, ignores them. Read the packed factors' units with that in mind.
 
 ## Supported transformations
 
