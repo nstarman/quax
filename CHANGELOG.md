@@ -193,6 +193,15 @@ From a pre-release audit of the primitives Quax has no rule for
   a derivative batches the body rather than the rule
   ([#332](https://github.com/nstarman/quax/pull/332)).
 
+Packaging:
+
+- The minimum `plum-dispatch` is now 2.10.0, on every Python version. beartype
+  0.23 changed how `Any` compares with other types, and plum before 2.10 then
+  let an unannotated rule outrank a typed one
+  ([beartype/plum#295](https://github.com/beartype/plum/issues/295)). Quax used
+  to raise at import time on that pairing; the floor now rules it out at
+  install time.
+
 ### hijax fixes and limits
 
 From an audit of `quax.experimental.hijax` and `quax.examples.hijax` on JAX
