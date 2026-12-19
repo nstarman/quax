@@ -93,7 +93,7 @@ From working through the known limitations below
   `triangular_solve`, so `jnp.linalg.solve` runs on a `Unitful` matrix or
   right-hand side, with `jit`, `grad` and `vmap`. Its `Unwrap` primitive, under
   `jax.vmap` of a jitted function, gave the result an element's shape rather
-  than the batch's ([#333](https://github.com/nstarman/quax/pull/333)).
+  than the batch's ([#334](https://github.com/nstarman/quax/pull/334)).
 
 From a second audit of the hijax support
 ([#320](https://github.com/nstarman/quax/pull/320)):
@@ -174,7 +174,7 @@ From a pre-release audit of the primitives Quax has no rule for
   through `solve` alone, which drops what `matvec`'s constants contribute: the
   gradient of `jnp.linalg.solve` with respect to a hijax matrix was zero,
   because JAX stops the gradient of the LU factors `solve` uses
-  ([#333](https://github.com/nstarman/quax/pull/333)).
+  ([#334](https://github.com/nstarman/quax/pull/334)).
 - `jax.debug.print`, `jax.debug.callback`, `jax.pure_callback` and
   `io_callback` hand the callback each `quax.Value` as itself, with its arrays
   on the host; they used to materialise it, which `LoraArray` and a `HiValue`
