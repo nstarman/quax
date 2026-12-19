@@ -1678,6 +1678,36 @@ def test_custom_vmap(no_tracer_leak_check, length, jit):
     assert jnp.allclose(out.array, length.array**2)
 
 
+@pytest.mark.parametrize("jit", [False, True], ids=["eager", "jit"])
+def test_custom_vmap_traces_its_body_once(
+    no_tracer_leak_check, length, jit, monkeypatch
+):
+    """The hi primitive runs the trace taken for its output types, not the body
+    again."""
+    import quax._primitives as primitives
+
+    calls = []
+    original = primitives._Quaxify
+
+    class Counting(original):
+        def __call__(self, *args, **kwargs):
+            calls.append(None)
+            return original.__call__(self, *args, **kwargs)
+
+    # A function of its own, so that no earlier test's `jit` cache has its trace.
+    @jax.custom_batching.custom_vmap
+    def square(v):
+        return v * v
+
+    square.def_vmap(_cv_square_rule)
+
+    monkeypatch.setattr(primitives, "_Quaxify", Counting)
+    f = quax.quaxify(square)
+    (jax.jit(f) if jit else f)(length)
+
+    assert len(calls) == 1
+
+
 # Callbacks: JAX cannot hand a hijax value to the host, so Quax passes its plain
 # arrays and the callback gets the value built again by `raise_val`.
 @pytest.mark.parametrize("jit", [False, True], ids=["eager", "jit"])
