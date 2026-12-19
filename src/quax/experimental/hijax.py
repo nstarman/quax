@@ -565,7 +565,12 @@ class _CustomVmapCall(HiPrim):  # pyright: ignore[reportGeneralTypeIssues, repor
 
 
 def _custom_vmap_call(body: Any, rule: Any, args: Sequence[Any], /) -> list[Any]:
-    """Call the `custom_vmap` function `body` (batched by `rule`) on `args`."""
-    out_avals = jax.make_jaxpr(body)(*args).out_avals
-    prim = _CustomVmapCall(body, rule, [jax.typeof(a) for a in args], out_avals)
+    """Call the `custom_vmap` function `body` (batched by `rule`) on `args`.
+
+    `body` is traced once, for its output types, and the primitive runs that
+    trace rather than `body` again.
+    """
+    traced = jax.make_jaxpr(body)(*args)
+    fn = jax_core.jaxpr_as_fun(traced)
+    prim = _CustomVmapCall(fn, rule, [jax.typeof(a) for a in args], traced.out_avals)
     return list(prim(*args))
