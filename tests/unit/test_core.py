@@ -15,6 +15,7 @@ import quax
 from quax._compat import typeof
 from quax._dispatch import _default_process
 from quax._trace import _QuaxTrace, _QuaxTracer
+from quax.examples.unitful import meters, Unitful
 
 
 def test_jit_inline():
@@ -243,8 +244,6 @@ def test_nested_quaxify_returns_an_outer_value_as_a_tracer(jit):
     enclosing trace's included, so the outer function got back the bare
     `Value` and could no longer compute with it.
     """
-    from quax.examples.unitful import meters, Unitful
-
     inner = quax.quaxify(
         lambda y, z: (y, z + 1), filter_spec=(False, (False, True), False)
     )

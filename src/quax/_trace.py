@@ -751,27 +751,23 @@ def _wrap_tracer(trace: _QuaxTrace, x: Any) -> Any:
 
 
 def _unwrap_tracer(trace: _QuaxTrace, x: Any, /) -> Any:
-    if isinstance(x, _QuaxTracer):
-        # Only a tracer of this trace. One of an enclosing `quaxify` (a `Value`
-        # passed through by a `filter_spec`, say) is returned as it is: it is
-        # still that trace's, and unwrapping it would hand the bare `Value` to
-        # code that expects a tracer.
-        if x._trace.tag is not trace.tag:  # type: ignore[attr-defined]
-            return x
-        return x.value.array if type(x.value) is _DenseArrayValue else x.value
-    # A hijax value is an opaque leaf, so `tree_map` hands it here whole rather
-    # than descending into it. Its components may be our tracers -- a hi
-    # primitive applied under this trace runs its `expand` on whatever we gave
-    # it -- and returning it untouched would leak a `_QuaxTracer` past the
-    # `quaxify` boundary. Take it apart with the type's own lowering, unwrap
-    # each component, and rebuild.
-    #
-    # `hi_aval` returns `None` (so this costs one dict lookup) for every leaf
-    # that is not a hi value, which on this path is all of them: array-likes and
-    # tracers were handled above.
-    if (aval := hi_aval(x)) is not None:
-        # A list comprehension, not a generator: an unconsumed-then-discarded
-        # generator frame keeps its tracers reachable long enough for
-        # `JAX_CHECK_TRACER_LEAKS` to report them as leaked.
+    """`x` as it leaves `trace`: a tracer of `trace` gives back its value.
+
+    A tracer of an enclosing `quaxify` (a `Value` passed through by a
+    `filter_spec`, say) is still that trace's, so it is returned as it is.
+
+    A hijax value is an opaque leaf, so `tree_map` hands it here whole, but its
+    components may be our tracers (a hi primitive applied under this trace runs
+    its `expand` on whatever we gave it). It is taken apart with its type's own
+    lowering, each component unwrapped, and rebuilt, so no `_QuaxTracer` leaks
+    past the `quaxify` boundary.
+    """
+    if isinstance(x, _QuaxTracer) and x._trace.tag is trace.tag:  # type: ignore[attr-defined]
+        value = x.value
+        return value.array if type(value) is _DenseArrayValue else value
+    elif (aval := hi_aval(x)) is not None:
+        # A list, not a generator: a discarded generator frame keeps its tracers
+        # alive long enough for `JAX_CHECK_TRACER_LEAKS` to report them.
         return aval.raise_val(*[_unwrap_tracer(trace, v) for v in aval.lower_val(x)])
-    return x
+    else:
+        return x
