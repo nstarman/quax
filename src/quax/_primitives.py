@@ -211,6 +211,16 @@ def _materialise_slots(carry: Sequence[Any], slots: tuple[bool, ...]) -> list[An
     ]
 
 
+def _as_function(fn: Any) -> Any:
+    """`fn` as a plain function, for `jax.make_jaxpr`.
+
+    JAX names a traced callable without `__code__` by `str(fn)`, and the `str`
+    of a `quaxify(jaxpr_as_fun(jaxpr))` pretty-prints the whole jaxpr, on every
+    trace. A plain function has a name, so JAX skips that.
+    """
+    return lambda *args: fn(*args)
+
+
 @register(jax.lax.while_p)
 def while_quax(
     *args: ArrayValue | ArrayLike,
@@ -242,7 +252,9 @@ def while_quax(
         quax_body_fn = quaxify(jexc.jaxpr_as_fun(body_jaxpr))
 
         def trace(vals: tuple[Any, ...]) -> Any:
-            return jax.make_jaxpr(quax_body_fn, return_shape=True)(*body_consts, *vals)
+            return jax.make_jaxpr(_as_function(quax_body_fn), return_shape=True)(
+                *body_consts, *vals
+            )
 
         (quax_body_jaxpr, _), vals = _settle_carry(
             trace, init_vals, "lax.while_loop", promote=True
@@ -250,7 +262,9 @@ def while_quax(
         slots = _materialised_slots(init_vals, vals)
         # The condition sees the settled carry too.
         quax_cond_fn = quaxify(jexc.jaxpr_as_fun(cond_jaxpr))
-        quax_cond_jaxpr = jax.make_jaxpr(quax_cond_fn)(*cond_consts, *vals)
+        quax_cond_jaxpr = jax.make_jaxpr(_as_function(quax_cond_fn))(
+            *cond_consts, *vals
+        )
         out_treedef = jtu.tree_structure(vals)
         fin = _make_cache_finalizer(_while_quax_cache, key)
         entry = (
@@ -384,7 +398,9 @@ def scan_quax(*args: ArrayValue | ArrayLike, jaxpr, **kwargs: Any) -> Any:
         quax_fn = quaxify(core.jaxpr_as_fun(jaxpr))
 
         def trace(carry: tuple[Any, ...]) -> Any:
-            return jax.make_jaxpr(quax_fn, return_shape=True)(*consts, *carry, *xs_step)
+            return jax.make_jaxpr(_as_function(quax_fn), return_shape=True)(
+                *consts, *carry, *xs_step
+            )
 
         (quax_jaxpr, out_shape), settled = _settle_carry(
             trace, carry, "lax.scan", promote=False
