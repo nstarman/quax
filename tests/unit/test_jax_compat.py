@@ -1,6 +1,7 @@
 """Tests for JAX compatibility features in quax._compat."""
 
 import importlib
+import sys
 
 import jax
 import jax.numpy as jnp
@@ -111,6 +112,11 @@ def test_convert_resolution_is_cached():
     if not hasattr(convert, "clear_cache"):  # pragma: no cover
         pytest.skip("plum.Function has no clear_cache in this version")
     convert.clear_cache()
+    # plum 2.11 answers an identity conversion from a cache of its own before
+    # `convert` resolves anything; empty it too so that `convert` resolves.
+    identity = getattr(sys.modules.get("plum._function"), "_identity_conversions", None)
+    if identity is not None:
+        identity.clear()
     assert len(convert._cache) == 0
     plum.convert(jnp.asarray(1.0), jax.Array)
     assert len(convert._cache) > 0
