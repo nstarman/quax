@@ -494,9 +494,10 @@ class _CustomVmapCall(HiPrim):  # pyright: ignore[reportGeneralTypeIssues, repor
     along its leading axis), and `rule` runs on them. A batched hijax output is
     given the `MappingSpec` of a hijax operand of the same type.
 
-    `body` and `rule` are the flat functions `quax`'s `custom_vmap` handler
-    builds; `rule(axis_size, in_batched, *args)` returns the outputs and a flag
-    for each saying whether it is batched.
+    `body` runs the trace of the flat function `quax`'s `custom_vmap` handler
+    builds, and `rule` is that handler's flat rule:
+    `rule(axis_size, in_batched, *args)` returns the outputs and a flag for each
+    saying whether it is batched.
 
     Derivatives are `body`'s own, so `jax.vmap` of a derivative batches `body`,
     not `rule`. `jax.vmap` of `jax.vmap` needs the inner batch to be along the
@@ -565,7 +566,12 @@ class _CustomVmapCall(HiPrim):  # pyright: ignore[reportGeneralTypeIssues, repor
 
 
 def _custom_vmap_call(body: Any, rule: Any, args: Sequence[Any], /) -> list[Any]:
-    """Call the `custom_vmap` function `body` (batched by `rule`) on `args`."""
-    out_avals = jax.make_jaxpr(body)(*args).out_avals
-    prim = _CustomVmapCall(body, rule, [jax.typeof(a) for a in args], out_avals)
+    """Call the `custom_vmap` function `body` (batched by `rule`) on `args`.
+
+    `body` is traced once, for its output types, and the primitive runs that
+    trace rather than `body` again.
+    """
+    traced = jax.make_jaxpr(body)(*args)
+    fn = jax_core.jaxpr_as_fun(traced)
+    prim = _CustomVmapCall(fn, rule, [jax.typeof(a) for a in args], traced.out_avals)
     return list(prim(*args))

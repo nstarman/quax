@@ -191,7 +191,8 @@ From a pre-release audit of the primitives Quax has no rule for
   `NotImplementedError`. Derivatives go through the body, so reverse mode works
   there (JAX's `custom_vmap` has none even for plain arrays), and `jax.vmap` of
   a derivative batches the body rather than the rule
-  ([#332](https://github.com/nstarman/quax/pull/332)).
+  ([#332](https://github.com/nstarman/quax/pull/332)). The body is traced once
+  per call ([#339](https://github.com/nstarman/quax/pull/339)).
 - A `lax.scan`, `lax.while_loop` or `lax.fori_loop` carry that the body
   materialises is materialised before the loop, so the first iteration starts
   from that array rather than the `Value`'s own leaves (a wrong result for any
