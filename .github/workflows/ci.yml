@@ -97,6 +97,7 @@ jobs:
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           python-version: ${{ needs.setup.outputs.oldest-python }}
+          cache-suffix: oldest-supported
 
       - name: Install the project
         run: uv sync --no-default-groups --group tests --resolution lowest-direct
@@ -117,6 +118,7 @@ jobs:
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           python-version: ${{ needs.setup.outputs.newest-python }}
+          cache-suffix: newest-supported
 
       - name: Install the project
         run: uv sync --no-default-groups --group tests --upgrade
@@ -145,6 +147,9 @@ jobs:
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           python-version: ${{ needs.setup.outputs.newest-python }}
+          # Same locked sync as the newest `tests` job: reuse its cache and
+          # leave saving to it, so these matrix jobs don't race to save.
+          save-cache: false
 
       - name: Install
         run: uv sync --no-default-groups --group tests --locked
@@ -179,6 +184,7 @@ jobs:
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           python-version: ${{ needs.setup.outputs.newest-python }}
+          cache-suffix: integration
 
       - name: Install
         run: uv sync --no-default-groups --group test-integration --locked
