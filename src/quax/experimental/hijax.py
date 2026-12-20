@@ -494,9 +494,10 @@ class _CustomVmapCall(HiPrim):  # pyright: ignore[reportGeneralTypeIssues, repor
     along its leading axis), and `rule` runs on them. A batched hijax output is
     given the `MappingSpec` of a hijax operand of the same type.
 
-    `body` and `rule` are the flat functions `quax`'s `custom_vmap` handler
-    builds; `rule(axis_size, in_batched, *args)` returns the outputs and a flag
-    for each saying whether it is batched.
+    `body` runs the trace of the flat function `quax`'s `custom_vmap` handler
+    builds, and `rule` is that handler's flat rule:
+    `rule(axis_size, in_batched, *args)` returns the outputs and a flag for each
+    saying whether it is batched.
 
     Derivatives are `body`'s own, so `jax.vmap` of a derivative batches `body`,
     not `rule`. `jax.vmap` of `jax.vmap` needs the inner batch to be along the
