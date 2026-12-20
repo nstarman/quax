@@ -64,7 +64,7 @@ def register(
 
             new_rule.__name__ = f"{primitive}_dispatcher"
             new_rule.__qualname__ = f"{primitive}_dispatcher"
-            existing_rule = plum.Dispatcher().abstract(new_rule)
+            existing_rule = cast(plum.Function, plum.Dispatcher().abstract(new_rule))
 
             _rules[primitive] = existing_rule
         existing_rule.dispatch(rule, precedence=precedence)
