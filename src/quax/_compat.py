@@ -4,16 +4,20 @@ __all__ = (
     "JAX_VERSION",
     # Flags
     "JAX_GE_0_8_0",
+    "JAX_GE_0_8_2",
     "JAX_GE_0_9_2",
     "JAX_GE_0_10_0",
     "JAX_GE_0_10_1",
     "JAX_GE_0_10_2",
     "JAX_GE_0_11_0",
+    "JAX_GE_0_12_0",
+    "JAX_GE_0_12_1",
     # Features
     "ClosedJaxpr",
     "example_of",
     "flat_tree",
     "hi_aval",
+    "is_hi_type",
     "jit_p",
     "is_early_inline",
     "manual_axes",
@@ -191,6 +195,11 @@ def to_ct_aval(aval: Any, /) -> Any:
 # to recognise one explicitly at its boundary.
 
 
+def is_hi_type(aval: Any, /) -> bool:
+    """Whether `aval` is a hijax type (`False` on a JAX without them)."""
+    return getattr(aval, "is_high", False)
+
+
 def hi_aval(x: Any, /) -> Any:
     """Return `x`'s hijax type, or `None` if `x` is not an immutable hi value.
 
@@ -216,7 +225,7 @@ def hi_aval(x: Any, /) -> Any:
         aval_fn = mappings.get(typ)
         if aval_fn is not None:
             aval = aval_fn(x)
-            hi = getattr(aval, "is_high", False) and not getattr(aval, "has_qdd", False)
+            hi = is_hi_type(aval) and not getattr(aval, "has_qdd", False)
             return aval if hi else None
     return None
 
@@ -271,7 +280,9 @@ if JAX_GE_0_8_0:
 flat_tree: Any = None
 if JAX_GE_0_9_2:
     try:
-        from jax._src.flattree import flatten as flat_tree
+        from jax._src.flattree import (  # pyright: ignore[reportMissingImports]
+            flatten as flat_tree,
+        )
     except ImportError:  # JAX 0.9.2 to 0.10.x
         import jax._src.tree_util as _tree_util
 
@@ -285,7 +296,7 @@ if JAX_GE_0_9_2:
 
 def varying_axes(aval: Any, /) -> frozenset[Any]:
     """The manual mesh axes a value of type `aval` varies over."""
-    if getattr(aval, "is_high", False):
+    if is_hi_type(aval):
         out: frozenset[Any] = frozenset()
         for lo in aval.lo_ty():
             out |= varying_axes(lo)
