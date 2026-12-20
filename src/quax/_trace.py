@@ -2,7 +2,6 @@ import itertools as it
 from collections.abc import Sequence
 from typing import Any, overload
 
-import equinox as eqx
 import jax._src.core as core
 import jax.extend.core as jexc
 import jax.extend.linear_util as lu
@@ -377,8 +376,13 @@ def _wrap_tracer(trace: _QuaxTrace, x: Any) -> Any:
 
 
 def _unwrap_tracer(trace: _QuaxTrace, x: Any, /) -> Any:
-    if eqx.is_array_like(x):
-        x = trace.full_raise(x)
-    if isinstance(x, _QuaxTracer):
-        return x.value.array if type(x.value) is _DenseArrayValue else x.value
-    return x
+    """`x` as it leaves `trace`: a tracer of `trace` gives back its value.
+
+    A tracer of an enclosing `quaxify` (a `Value` passed through by a
+    `filter_spec`, say) is still that trace's, so it is returned as it is.
+    """
+    if isinstance(x, _QuaxTracer) and x._trace.tag is trace.tag:  # type: ignore[attr-defined]
+        value = x.value
+        return value.array if type(value) is _DenseArrayValue else value
+    else:
+        return x
