@@ -108,9 +108,10 @@ def test_convert_resolver_stays_faithful():
 def test_convert_resolution_is_cached():
     """A faithful resolver actually caches resolution (no re-resolve per call)."""
     convert = _convert_dispatcher()
-    if not hasattr(convert, "clear_cache"):  # pragma: no cover
-        pytest.skip("plum.Function has no clear_cache in this version")
-    convert.clear_cache()
+    # `clear_all_cache`, not `convert.clear_cache()`: from plum 2.11, `plum.convert`
+    # also keeps a global cache of identity conversions, and a hit there skips the
+    # resolver altogether.
+    plum.clear_all_cache()
     assert len(convert._cache) == 0
     plum.convert(jnp.asarray(1.0), jax.Array)
     assert len(convert._cache) > 0
