@@ -192,6 +192,12 @@ From a pre-release audit of the primitives Quax has no rule for
   there (JAX's `custom_vmap` has none even for plain arrays), and `jax.vmap` of
   a derivative batches the body rather than the rule
   ([#332](https://github.com/nstarman/quax/pull/332)).
+- A `lax.scan`, `lax.while_loop` or `lax.fori_loop` carry that the body
+  materialises is materialised before the loop, so the first iteration starts
+  from that array rather than the `Value`'s own leaves (a wrong result for any
+  `Value` whose leaves are not its materialised array, and a bind error for a
+  `Zero`). `scan` now retraces its body until the carry settles
+  ([#337](https://github.com/nstarman/quax/pull/337)).
 
 Packaging:
 

@@ -18,9 +18,11 @@ Messages are quoted from the source of `quax` and `quax.experimental.hijax`.
     change outside the loop. See
     [Sharp bits](../explanation/sharp-bits.md#a-loop-carry-cannot-change-its-metadata).
 
-`` `lax.while_loop` carry structure did not settle after <retraces> traces of the body ``
-:   **When.** A `lax.while_loop` body under `quaxify` keeps changing which carry
-    entries are `quax.Value`s, pass after pass. `<retraces>` is 3.
+`` `<primitive>` carry structure did not settle after <retraces> traces of the body ``
+:   **When.** A `lax.while_loop` or `lax.scan` body under `quaxify` keeps
+    changing which carry entries are `quax.Value`s, pass after pass.
+    `<primitive>` is `` `lax.while_loop` `` or `` `lax.scan` ``, and
+    `<retraces>` is 3.
     **Cause.** Quax traces the body until the carry's structure stops changing,
     and it did not stop.
     **Fix.** Make the body return the same structure it is given. See

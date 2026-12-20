@@ -92,3 +92,54 @@ def test_materialised_while_carry_is_not_rewrapped():
 
     assert not isinstance(out, quax.ArrayValue)
     assert jnp.allclose(out, 4.0)
+
+
+class _Negated(quax.ArrayValue):
+    """Stands for `-x`: its leaf is not the array it materialises to."""
+
+    x: jax.Array
+
+    def aval(self):
+        return jax.core.ShapedArray(jnp.shape(self.x), jnp.result_type(self.x))
+
+    def materialise(self):
+        return -self.x
+
+
+@pytest.mark.parametrize("jit", [False, True], ids=["eager", "jit"])
+@pytest.mark.parametrize(
+    "fn",
+    [
+        # From -1 the body runs twice; read as +1 it would not run at all.
+        lambda c: lax.while_loop(lambda c: c < 0.0, lambda c: c + 0.5, c),
+        # `fori_loop` with static bounds lowers to this `scan`.
+        lambda c: lax.scan(lambda c, _: (c + 1.0, None), c, None, length=3)[0],
+    ],
+    ids=["while", "scan"],
+)
+def test_materialised_carry_starts_from_the_materialised_value(fn, jit):
+    """A carry the body materialises enters the loop materialised.
+
+    The settled body takes the slot as a plain array, so binding the `Value`'s
+    own leaves there read `-x` as `x`. A `scan` also fed the plain array back
+    into the `Value`'s slot on every iteration after the first.
+    """
+    x = _Negated(jnp.asarray(1.0))
+    f = jax.jit(fn) if jit else fn
+
+    out = quax.quaxify(f)(x)
+
+    assert not isinstance(out, quax.ArrayValue)
+    assert jnp.allclose(out, fn(-1.0))
+
+
+def test_materialised_carry_with_no_arrays():
+    """A `Zero` has no arrays to bind, so it must be materialised to one."""
+    from quax.examples.zero import Zero
+
+    def f(c):
+        return lax.scan(lambda c, x: (c + x, None), c, jnp.arange(3.0))[0]
+
+    out = quax.quaxify(f)(Zero((), jnp.float32))
+
+    assert jnp.allclose(out, 3.0)

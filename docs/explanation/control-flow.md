@@ -27,7 +27,8 @@ way it dispatches on `mul_p`.
 
 Instead it re-traces: it runs the body through `quaxify` again, producing a new
 jaxpr that operates on your type's leaves, and rebinds the primitive with that.
-`lax.cond` gets this treatment per branch, `lax.scan` once for the body.
+`lax.cond` gets this treatment per branch, `lax.while_loop` and `lax.scan`
+once for the body.
 
 Two consequences fall out of re-tracing, and both are visible from the outside.
 
@@ -40,7 +41,9 @@ that is a single pass. A body whose first pass changes the carry's wrapper —
 a slot pre-allocated plain and first written to inside the loop, or one
 materialised by a rule that does not match it — is traced again against that
 new structure, until it settles. What settles is what every iteration after
-the first actually sees, and it is how the result is labelled.
+the first actually sees, and it is how the result is labelled. A carried `Value`
+that the body materialises is materialised before the loop starts, so the first
+iteration sees the same plain array as the rest.
 
 ## The loop-carry constraint
 
