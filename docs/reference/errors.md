@@ -41,7 +41,7 @@ Messages are quoted from the source of `quax` and `quax.experimental.hijax`.
     example type checks its own specs.
     **Fix.** Give the spec one entry per axis at most, naming only mesh axes.
 
-`` `<primitive>` carry changed its number of arrays inside the body, so it cannot be bound against the initial carry. ``
+`` `lax.while_loop` carry changed its number of arrays inside the body, so it cannot be bound against the initial carry. ``
 :   **When.** After the carry structure settles, it flattens to a different number
     of arrays than the initial carry.
     **Cause.** A `quax.Value` in the carry was replaced by one with more or fewer

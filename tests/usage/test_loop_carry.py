@@ -112,10 +112,10 @@ class _Negated(quax.ArrayValue):
     [
         # From -1 the body runs twice; read as +1 it would not run at all.
         lambda c: lax.while_loop(lambda c: c < 0.0, lambda c: c + 0.5, c),
+        # `fori_loop` with static bounds lowers to this `scan`.
         lambda c: lax.scan(lambda c, _: (c + 1.0, None), c, None, length=3)[0],
-        lambda c: lax.fori_loop(0, 3, lambda i, c: c + 1.0, c),
     ],
-    ids=["while", "scan", "fori"],
+    ids=["while", "scan"],
 )
 def test_materialised_carry_starts_from_the_materialised_value(fn, jit):
     """A carry the body materialises enters the loop materialised.

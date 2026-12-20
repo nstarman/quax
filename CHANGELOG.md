@@ -193,13 +193,10 @@ From a pre-release audit of the primitives Quax has no rule for
   a derivative batches the body rather than the rule
   ([#332](https://github.com/nstarman/quax/pull/332)).
 - A `lax.scan`, `lax.while_loop` or `lax.fori_loop` carry that the body
-  materialises (a `Value` with no rule there) starts the loop as the array it
-  materialises to. The loop used to be bound on the `Value`'s own leaves:
-  `while_loop` read them as that array in its first iteration, and `scan`, which
-  did not retrace, fed the plain array back into the `Value`'s slot on every
-  later one. Both gave wrong results for a `Value` whose leaves are not its
-  materialised array, and a `Zero` carry failed to bind. `scan` now retraces
-  its body against a materialised carry, as `while_loop` does
+  materialises is materialised before the loop, so the first iteration starts
+  from that array rather than the `Value`'s own leaves (a wrong result for any
+  `Value` whose leaves are not its materialised array, and a bind error for a
+  `Zero`). `scan` now retraces its body until the carry settles
   ([#337](https://github.com/nstarman/quax/pull/337)).
 
 Packaging:
