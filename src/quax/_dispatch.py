@@ -146,7 +146,11 @@ def _register_raw(
         new_rule.__qualname__ = f"{primitive}_dispatcher"
         # Plum keeps one rule per signature (precedence included), so a second
         # rule with the same signature replaces the first; have plum say so.
-        existing_rule = plum.Dispatcher(warn_redefinition=True).abstract(new_rule)
+        # plum types `abstract` as returning its argument's type; it returns a
+        # `plum.Function`.
+        existing_rule = cast(
+            plum.Function, plum.Dispatcher(warn_redefinition=True).abstract(new_rule)
+        )
 
         _rules[primitive] = existing_rule
     if signature is None:
