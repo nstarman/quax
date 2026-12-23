@@ -154,7 +154,10 @@ From a pre-release audit of the primitives Quax has no rule for
   error ([#324](https://github.com/nstarman/quax/pull/324)). On a hijax value
   it works eagerly too: JAX's eager `shard_map` fails there, so Quax stages
   that one `shard_map` under `jit`
-  ([#331](https://github.com/nstarman/quax/pull/331)).
+  ([#331](https://github.com/nstarman/quax/pull/331)). `quaxify(jax.vmap(f))`
+  of an `f` that contains a `shard_map` works on JAX 0.12 too; it used to fail
+  with `Too few leaves for PyTreeDef` for every Quax type
+  ([#350](https://github.com/nstarman/quax/pull/350)).
 - `lax.custom_linear_solve` (and so `jnp.linalg.solve`) and
   `jax.custom_batching.custom_vmap` work inside `quaxify`; they used to
   materialise every `Value`. Each is bound again with quaxified functions, so

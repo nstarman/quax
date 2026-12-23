@@ -472,10 +472,12 @@ def _check_body_values(ans: Any, specs: Any, /) -> None:
     arrays (a `Zero`) leaves no spec to check: like any pytree's static fields,
     its shape stays the body's.
     """
-    leaves = _flat_tree_vals(ans)
     specs = list(specs)
-    nodes = jtu.tree_leaves(jtu.tree_unflatten(ans.tree, leaves), is_leaf=_is_value)
-    index = jtu.tree_unflatten(ans.tree, range(len(leaves)))
+    # Not `ans.tree`: under `jax.vmap` (JAX 0.12) the body's result also carries
+    # the batched output axes as a static part, which `tree` counts as a leaf
+    # but `map` skips. `unflatten` puts the static part back in both trees alike.
+    nodes = jtu.tree_leaves(ans.unflatten(), is_leaf=_is_value)
+    index = ans.update(range(len(_flat_tree_vals(ans)))).unflatten()
     for node, idx in zip(nodes, jtu.tree_leaves(index, is_leaf=_is_value), strict=True):
         if not _is_value(node) or not (positions := jtu.tree_leaves(idx)):
             continue

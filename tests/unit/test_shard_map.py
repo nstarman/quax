@@ -196,3 +196,27 @@ def test_a_unitful_built_in_the_body_is_split(mesh):
 
     assert out.units == {meters: 1}
     assert out.array.shape == (2 * N_DEV,)
+
+
+@pytest.mark.parametrize("jit", [False, True], ids=["eager", "jit"])
+def test_vmap_of_shard_map_inside_quaxify(mesh, jit):
+    x = Unitful(jnp.arange(6.0).reshape(3, 2), meters)
+    f = quax.quaxify(jax.vmap(_shard_map(mesh, lambda a: a * a, P(), P())))
+    if jit:
+        f = jax.jit(f)
+
+    out = f(x)
+
+    assert out.units == {meters: 2}
+    assert jnp.array_equal(out.array, jnp.arange(6.0).reshape(3, 2) ** 2)
+
+
+def test_vmap_of_shard_map_checks_a_value_built_in_the_body(mesh):
+    """Under `vmap`, a `Value` the body makes is still checked against its spec."""
+    x = Unitful(jnp.arange(3.0 * N).reshape(3, N), meters)
+
+    def body(_):
+        return LoraArray(jnp.ones((2, 4)), rank=2, key=jax.random.key(0))
+
+    with pytest.raises(NotImplementedError, match="an output of type LoraArray"):
+        quax.quaxify(jax.vmap(_shard_map(mesh, body, P(), P("i"))))(x)
