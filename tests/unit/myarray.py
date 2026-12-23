@@ -178,6 +178,11 @@ def and_p(x1: MyArray, x2: MyArray | ArrayLike, /) -> MyArray:
     return MyArray(lax.and_p.bind(x1.array, unwrap(x2)))
 
 
+@quax.register(lax.and_p)
+def and_p_am(x1: ArrayLike, x2: MyArray, /) -> MyArray:
+    return MyArray(lax.and_p.bind(x1, x2.array))
+
+
 # ==============================================================================
 
 
@@ -890,6 +895,11 @@ def not_p(x: MyArray) -> MyArray:
 @quax.register(lax.or_p)
 def or_p(x: MyArray, y: MyArray | ArrayLike) -> MyArray:
     return replace(x, array=lax.bitwise_or(x.array, unwrap(y)))
+
+
+@quax.register(lax.or_p)
+def or_p_am(x: ArrayLike, y: MyArray) -> MyArray:
+    return replace(y, array=lax.bitwise_or(x, y.array))
 
 
 # ==============================================================================
