@@ -140,6 +140,11 @@ def sub_unitful_unitful(x: Unitful, y: Unitful, **kw: Any) -> Unitful:
     return Unitful(jax.lax.sub_p.bind(x.array, y.array, **kw), x.units)
 
 
+@quax.register(jax.lax.neg_p)
+def neg_unitful(x: Unitful, **kw: Any) -> Unitful:
+    return Unitful(jax.lax.neg_p.bind(x.array, **kw), x.units)
+
+
 def _div_units(
     x: dict[Dimension, int], y: dict[Dimension, int]
 ) -> dict[Dimension, int]:
@@ -171,11 +176,14 @@ def transpose_unitful(operand: Unitful, **kw: Any) -> Unitful:
     return Unitful(jax.lax.transpose_p.bind(operand.array, **kw), operand.units)
 
 
-# From JAX 0.12, `jnp.hypot` is built on the `jax.custom_jvp` function `_hypot`,
-# whose body compares its inputs against bare numbers -- something a unit-aware
-# type must refuse. So replace `_hypot` as a whole; its own JVP rule still applies,
-# using the rules above. Earlier JAX versions have no `_hypot`.
-_hypot = getattr(jax._src.numpy.ufuncs, "_hypot", None)  # pyright: ignore[reportAttributeAccessIssue]
+# From JAX 0.12, `jnp.hypot` is built on a private `jax.custom_jvp` function, whose
+# body compares its inputs against bare numbers -- something a unit-aware type must
+# refuse. So replace that function as a whole; its own JVP rule still applies, using
+# the rules above. It is `lax.hypot` from JAX 0.12.1, `_hypot` in `jnp`'s ufuncs in
+# 0.12.0, and absent before that.
+_hypot: Any = getattr(jax._src.lax.lax, "hypot", None)  # pyright: ignore[reportAttributeAccessIssue]
+if not isinstance(_hypot, jax.custom_jvp):
+    _hypot = getattr(jax._src.numpy.ufuncs, "_hypot", None)  # pyright: ignore[reportAttributeAccessIssue]
 if isinstance(_hypot, jax.custom_jvp):
 
     @quax.register(_hypot)
@@ -186,10 +194,6 @@ if isinstance(_hypot, jax.custom_jvp):
             raise ValueError(
                 f"Cannot take hypot of arrays with units {x1.units} and {x2.units}."
             )
-        # `_hypot` returns `(hypot, x1 / hypot, x2 / hypot)`.
-        h = jnp.hypot(x1.array, x2.array)
-        return (
-            Unitful(h, x1.units),
-            Unitful(x1.array / h, {}),
-            Unitful(x2.array / h, {}),
-        )
+        # The outputs are `(hypot, x1 / hypot, x2 / hypot)`.
+        h, u1, u2 = _hypot(x1.array, x2.array)
+        return Unitful(h, x1.units), Unitful(u1, {}), Unitful(u2, {})

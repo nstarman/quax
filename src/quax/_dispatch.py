@@ -113,9 +113,9 @@ def register(
         without Quax, contains a `quax_dispatch_call`. Values, derivatives and
         lowering are unchanged. It also calls `jax.clear_caches()`, so that no
         `jax.jit` cache keeps a trace of the old body. For a private JAX function
-        (such as `jax._src.numpy.ufuncs._hypot`, which `jnp.hypot` is built on from
-        JAX 0.12), look it up with `getattr(module, name, None)`, as these come and
-        go between JAX versions.
+        (such as `jax._src.lax.lax.hypot`, which `jnp.hypot` is built on from JAX
+        0.12.1), look it up with `getattr(module, name, None)`, as these come, go and
+        move between JAX versions.
     """
     if isinstance(primitive, jax.custom_jvp):
         if not isinstance(primitive.fun, DispatchableFunction):
