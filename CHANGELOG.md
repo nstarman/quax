@@ -3,7 +3,7 @@
 Notable changes to Quax. Patch releases on the `versions/v0.4.x` branch are
 listed on the [GitHub releases page](https://github.com/nstarman/quax/releases).
 
-## v0.5.0 (unreleased)
+## v0.5.0 (2026-12-24)
 
 The headline is interoperation with JAX's own extension API for custom types,
 [`jax.experimental.hijax`](https://docs.jax.dev/en/latest/301/hijax-types.html),
@@ -65,7 +65,7 @@ backported to v0.4.x are listed at the end.
   - Python scalar residuals stay static through `custom_vjp`
     ([#223](https://github.com/nstarman/quax/pull/223)).
 
-### Since v0.5.0rc1
+### Since the first release candidate, v0.5.0rc1
 
 From working through the known limitations below
 ([#315](https://github.com/nstarman/quax/pull/315)):
@@ -184,7 +184,7 @@ From a pre-release audit of the primitives Quax has no rule for
   refused, and printed a `Zero` as a dense array. A hijax value is passed to
   JAX as its plain arrays (JAX cannot send a hijax value to the host) and built
   again on the host with its type's `raise_val`
-  ([#327](https://github.com/nstarman/quax/pull/327)).
+  ([#327](https://github.com/nstarman/quax/pull/327); also in v0.4.7).
 - `jax.vmap` of a `custom_vmap` function on a hijax value works, and uses the
   custom rule. JAX's own batching rule for `custom_vmap` moves an integer batch
   axis, which a hijax value does not have, so on a hijax operand Quax binds a
@@ -201,7 +201,7 @@ From a pre-release audit of the primitives Quax has no rule for
   from that array rather than the `Value`'s own leaves (a wrong result for any
   `Value` whose leaves are not its materialised array, and a bind error for a
   `Zero`). `scan` now retraces its body until the carry settles
-  ([#337](https://github.com/nstarman/quax/pull/337)).
+  ([#337](https://github.com/nstarman/quax/pull/337); also in v0.4.7).
 
 Packaging:
 
@@ -280,7 +280,7 @@ parts other libraries depend on, and will change last, with a note here.
   unwrap it, so the next operation on it failed
   ([#338](https://github.com/nstarman/quax/pull/338)).
 - `TridiagonalMatrix` handles batched `dot_general` with interleaved or permuted
-  batch axes ([#287](https://github.com/nstarman/quax/pull/287)).
+  batch axes ([#287](https://github.com/nstarman/quax/pull/287); also in v0.4.7).
 
 ### Performance
 
@@ -315,4 +315,7 @@ loop carries whose static metadata changes are rejected (#233), dispatch not
 cached by type for unfaithful rules (#258), `while_p` consts counted by leaf
 (#260), minimum equinox 0.13.3 (#211) (all v0.4.4), beartype 0.23 support
 (#269, v0.4.5), `Zero` negative integer powers (#276), `Zero` static-slice
-validation (#282) and JAX 0.12 support (#284) (v0.4.6).
+validation (#282) and JAX 0.12 support (#284) (v0.4.6), and `TridiagonalMatrix`
+batch axes under nested `vmap` (#287), `scan` and `while_loop` caches keyed on
+leaf types (#317, #318), callbacks that keep a `Value` (#327) and loop carries
+started from their materialised value (#337) (v0.4.7).
