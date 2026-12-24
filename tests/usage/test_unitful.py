@@ -3,6 +3,7 @@ import jax.numpy as jnp
 import pytest
 
 import quax
+from quax._compat import JAX_GE_0_12_0
 from quax.examples.unitful import meters, seconds, Unitful
 
 
@@ -113,6 +114,12 @@ def test_div_combines_units():
     assert div(jnp.array(2.0), s).units == {seconds: -1}
 
 
+def test_neg_keeps_units():
+    out = quax.quaxify(jnp.negative)(Unitful(jnp.array(3.0), meters))
+    assert out.units == {meters: 1}
+    assert out.array == -3.0
+
+
 def test_transpose_keeps_units():
     x = Unitful(jnp.arange(6.0).reshape(2, 3), meters)
     out = quax.quaxify(jnp.transpose)(x)
@@ -120,13 +127,11 @@ def test_transpose_keeps_units():
     assert jnp.array_equal(out.array, jnp.arange(6.0).reshape(2, 3).T)
 
 
-# From JAX 0.12, `jnp.hypot` is built on the `custom_jvp` function `_hypot`, which
-# the example registers.
+# From JAX 0.12, `jnp.hypot` is built on a private `custom_jvp` function, which the
+# example registers. Gate on the version, not on finding that function: if JAX moves
+# it again, these tests must fail rather than be skipped.
 needs_hypot_custom_jvp = pytest.mark.skipif(
-    not isinstance(
-        getattr(jax._src.numpy.ufuncs, "_hypot", None),  # pyright: ignore[reportAttributeAccessIssue]
-        jax.custom_jvp,
-    ),
+    not JAX_GE_0_12_0,
     reason="jnp.hypot is not built on a custom_jvp before JAX 0.12",
 )
 _a = jnp.array([[3.0, 6.0], [9.0, 12.0]])
@@ -176,3 +181,10 @@ def test_hypot_units_mismatch():
         quax.quaxify(jnp.hypot)(x, y)
     with pytest.raises(ValueError, match="units"):
         jax.jit(quax.quaxify(jnp.hypot))(x, y)
+
+
+def test_registering_hypot_keeps_complex_abs():
+    """From JAX 0.12.1, `abs` of a complex array is lowered through `lax.hypot`."""
+    z = jnp.array([3.0 + 4.0j, 0.0j])
+    assert jnp.allclose(jnp.abs(z), jnp.array([5.0, 0.0]))
+    assert jnp.allclose(jax.jit(jax.vmap(jnp.abs))(z), jnp.array([5.0, 0.0]))

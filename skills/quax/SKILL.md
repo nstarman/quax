@@ -284,9 +284,12 @@ same. The first registration swaps the function's body for a dispatchable one,
 globally: every later trace of it contains a `quax_dispatch_call`, with or
 without Quax, and `jax.clear_caches()` is called. The function keeps its own JVP
 rule — its derivative is that rule's, not your rule's — which then runs on your
-type, so your type needs rules for the arithmetic in it. JAX 0.12 builds `jnp.hypot` on the private `custom_jvp` `_hypot`, and
-`quax.examples.unitful` registers it this way. Private targets come and go
-between JAX versions, so look them up with `getattr(module, "_name", None)`.
+type, so your type needs rules for the arithmetic in it. From JAX 0.12, `jnp.hypot` is
+built on a private `custom_jvp`, and `quax.examples.unitful` registers it this
+way. Private targets come, go and move between JAX versions (this one is
+`jax._src.numpy.ufuncs._hypot` in 0.12.0 and `jax._src.lax.lax.hypot` from
+0.12.1), so look them up with `getattr(module, "name", None)`, and gate their
+tests on the JAX version so that a move fails rather than skips.
 
 ## Overriding Value.default
 
