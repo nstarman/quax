@@ -161,6 +161,12 @@ _COND_BRANCHES_DISAGREE: Final = (
 )
 
 
+_CARRY_STARTS_PLAIN: Final = (
+    "`{primitive}` carry entry {i} starts as a plain array and the body returns it "
+    "as a `{cls}`, which has no `lift_carry` to convert the plain array with. "
+    f"Start the carry as a `{{cls}}` -- see {_SHARP_BITS_URL}"
+)
+
 _HI_CARRY_TYPE_CHANGED: Final = (
     "`{primitive}` carry changed its hijax type: leaf {i} was given as {before} "
     "and returned as {after}. A carry must keep its hijax types every "
@@ -236,33 +242,114 @@ def _check_carry_stable(before: Any, after: Any, primitive: str) -> None:
         raise TypeError(msg)
 
 
+def _zero_like(leaf: Any, /) -> Any:
+    """A zero of an abstract leaf's type, or `None` if its hijax type has none."""
+    if not is_hi_type(leaf):
+        return jnp.zeros(leaf.shape, leaf.dtype)
+    try:
+        return leaf.vspace_zero()
+    except (AssertionError, NotImplementedError):  # `HiType`'s own: not overridden
+        return None
+
+
+def _lift_slot(x: Any, like: Any, /) -> Any:
+    """Plain `x` as a `Value` like the abstract `like`, or `NotImplemented`."""
+    cls = type(like)
+    if getattr(cls.lift_carry, "__func__", None) is Value.lift_carry.__func__:
+        return NotImplemented
+    leaves, treedef = jtu.tree_flatten(like)
+    zeros = [_zero_like(leaf) for leaf in leaves]
+    if any(z is None for z in zeros):
+        return NotImplemented
+    return cls.lift_carry(x, jtu.tree_unflatten(treedef, zeros))
+
+
+def _lift_slots(carry: Sequence[Any], likes: Sequence[Any]) -> tuple[Any, ...]:
+    """`carry`, with the slots `_settle_carry` found a `Value` for lifted to it."""
+    return tuple(
+        c if like is None else _lift_slot(c, like)
+        for c, like in zip(carry, likes, strict=True)
+    )
+
+
+def _lowered_types(leaves: Any, /) -> list[tuple[Any, Any]]:
+    """The shape and dtype of each array that these abstract leaves lower to."""
+    lowered = (t for x in leaves for t in (x.lo_ty() if is_hi_type(x) else (x,)))
+    return [(t.shape, t.dtype) for t in lowered]
+
+
 def _settle_carry(
-    trace: Any, carry: Sequence[Any], primitive: str, *, promote: bool
+    trace: Any, init: Sequence[Any], primitive: str, *, promote: bool
 ) -> Any:
     """Trace a loop body until its carry's structure stops changing.
 
     `trace(carry)` returns `make_jaxpr(..., return_shape=True)` of the body, whose
-    outputs start with the carry. Returns that last trace and the settled carry.
-    A slot that is plain but comes back a `Value` is retraced as it only if
-    `promote`: `scan` keeps it plain, as that is how autodiff's plain zero
-    accumulator meets a hijax cotangent, which does not bind as a `Value`.
+    outputs start with the carry. Returns that last trace, the settled carry, and
+    for each slot of `init` the abstract `Value` to lift it to, or `None`.
+
+    A slot that is plain but comes back a `Value` is lifted with
+    `Value.lift_carry`, if the type has one. Otherwise it is retraced as that
+    `Value` only if `promote`: `scan` keeps it plain, as that is how autodiff's
+    plain zero accumulator meets a hijax cotangent, which does not bind as a
+    `Value`. Either way its one array is then bound as the `Value`'s, so the
+    `Value` must lower to one array of that type.
     """
-    carry = tuple(carry)
-    for _ in range(_MAX_CARRY_RETRACES):
+    init = tuple(init)
+    carry = init
+    likes: list[Any] = [None] * len(init)
+    traces = 0
+    limit = _MAX_CARRY_RETRACES
+    while traces < limit:
         result = trace(carry)
+        traces += 1
         out_carry = tuple(result[1][: len(carry)])
+
+        # Lift from `init` each time, as what a slot becomes can change once
+        # another is lifted: a float32 pair may become a float64 one.
+        lifted = False
+        refused: dict[int, Any] = {}
+        for i, (x, out) in enumerate(zip(init, out_carry, strict=True)):
+            if _is_value(x) or not _is_value(out):
+                continue
+            if jtu.tree_flatten(likes[i]) == jtu.tree_flatten(out):
+                continue
+            if _lift_slot(x, out) is NotImplemented:
+                refused[i] = out
+            else:
+                likes[i] = out
+                lifted = True
+        if lifted:
+            carry = tuple(
+                c if like is None else y
+                for c, like, y in zip(
+                    carry, likes, _lift_slots(init, likes), strict=True
+                )
+            )
+            # Lifting one slot can make another a `Value`, or change its type.
+            limit = _MAX_CARRY_RETRACES + 2 * len(init)
+            continue
+
         _check_carry_stable(carry, out_carry, primitive)
         if not promote:
             out_carry = tuple(
                 c if _is_value(o) else o for c, o in zip(carry, out_carry, strict=True)
             )
         if jtu.tree_structure(carry) == jtu.tree_structure(out_carry):
-            return result, carry
+            for i, out in refused.items():
+                _check_plain_start(init[i], out, i, primitive)
+            return result, carry, tuple(likes)
         carry = out_carry
-    msg = _CARRY_DID_NOT_SETTLE.format(
-        primitive=primitive, retraces=_MAX_CARRY_RETRACES
-    )
+    msg = _CARRY_DID_NOT_SETTLE.format(primitive=primitive, retraces=traces)
     raise TypeError(msg)
+
+
+def _check_plain_start(x: Any, out: Any, i: int, primitive: str) -> None:
+    """Reject a plain slot whose array cannot stand for the `Value` it becomes."""
+    ty = typeof(x)
+    if _lowered_types(jtu.tree_leaves(out)) != [(ty.shape, ty.dtype)]:
+        raise TypeError(
+            _CARRY_STARTS_PLAIN.format(primitive=primitive, i=i, cls=type(out).__name__)
+        )
 
 
 def _materialised_slots(
@@ -330,7 +417,7 @@ def while_quax(
                 *body_consts, *vals
             )
 
-        (quax_body_jaxpr, _), vals = _settle_carry(
+        (quax_body_jaxpr, _), vals, likes = _settle_carry(
             trace, init_vals, "lax.while_loop", promote=True
         )
         slots = _materialised_slots(init_vals, vals)
@@ -352,13 +439,15 @@ def while_quax(
             quax_body_jaxpr,
             out_treedef,
             slots,
+            likes,
         )
         _while_quax_cache[key] = entry
     else:
-        _, _, quax_cond_jaxpr, quax_body_jaxpr, out_treedef, slots = entry
+        _, _, quax_cond_jaxpr, quax_body_jaxpr, out_treedef, slots, likes = entry
 
-    if any(slots):
-        init_val_leaves = jtu.tree_leaves(_materialise_slots(init_vals, slots))
+    if any(slots) or any(like is not None for like in likes):
+        init_vals = _materialise_slots(_lift_slots(init_vals, likes), slots)
+        init_val_leaves = jtu.tree_leaves(init_vals)
     if len(init_val_leaves) != len(quax_body_jaxpr.out_avals):
         raise TypeError(_CARRY_LEAF_COUNT_CHANGED)
 
@@ -504,7 +593,7 @@ def scan_quax(*args: ArrayValue | ArrayLike, jaxpr, **kwargs: Any) -> Any:
                 *consts, *carry, *xs_step
             )
 
-        (quax_jaxpr, out_shape), settled = _settle_carry(
+        (quax_jaxpr, out_shape), settled, likes = _settle_carry(
             trace, carry, "lax.scan", promote=False
         )
         slots = _materialised_slots(carry, settled)
@@ -515,13 +604,15 @@ def scan_quax(*args: ArrayValue | ArrayLike, jaxpr, **kwargs: Any) -> Any:
             quax_jaxpr,
             out_tree,
             slots,
+            likes,
         )
         _scan_quax_cache[key] = entry
     else:
-        _, quax_jaxpr, out_tree, slots = entry
+        _, quax_jaxpr, out_tree, slots, likes = entry
 
-    if any(slots):
-        carry_flat = jtu.tree_leaves(_materialise_slots(carry, slots))
+    if any(slots) or any(like is not None for like in likes):
+        carry = _materialise_slots(_lift_slots(carry, likes), slots)
+        carry_flat = jtu.tree_leaves(carry)
     nv = len(carry_flat)
 
     out_flat = jax.lax.scan_p.bind(

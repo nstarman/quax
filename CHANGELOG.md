@@ -3,6 +3,15 @@
 Notable changes to Quax. Patch releases on the `versions/v0.4.x` branch are
 listed on the [GitHub releases page](https://github.com/nstarman/quax/releases).
 
+## Unreleased
+
+- **`quax.Value.lift_carry`**: a hook to convert a loop carry that starts plain and
+  comes back from the body a `Value`, as in `lax.scan(step, 0.0, xs)`. A `HiValue`
+  whose `unwrap_operands` lifts plain arrays gets it without further code.
+- A `scan` or `while_loop` whose carry starts plain and becomes a `Value` made of
+  several arrays, without a `lift_carry`, now raises a `TypeError`. A `scan` returned
+  a wrong result, silently.
+
 ## v0.5.0 (2026-12-24)
 
 The headline is interoperation with JAX's own extension API for custom types,

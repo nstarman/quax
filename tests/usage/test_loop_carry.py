@@ -10,6 +10,7 @@ import jax
 import jax.numpy as jnp
 import pytest
 from jax import lax
+from jaxtyping import ArrayLike
 
 import quax
 from quax.examples.unitful import meters, Unitful
@@ -143,3 +144,118 @@ def test_materialised_carry_with_no_arrays():
     out = quax.quaxify(f)(Zero((), jnp.float32))
 
     assert jnp.allclose(out, 3.0)
+
+
+# ---------------------------------------------------------------------------
+# A carry that starts plain and becomes a `Value`
+# ---------------------------------------------------------------------------
+
+
+class _Sum(quax.ArrayValue):
+    """Stands for `a + b`. Two arrays, so a plain carry cannot stand for one."""
+
+    a: jax.Array
+    b: jax.Array
+
+    def aval(self):
+        return jax.core.ShapedArray(jnp.shape(self.a), jnp.result_type(self.a))
+
+    def materialise(self):
+        raise RuntimeError("no rule")
+
+
+class _Liftable(_Sum):
+    @classmethod
+    def lift_carry(cls, x, like):
+        assert type(like) is cls
+        return cls(jnp.asarray(x, like.a.dtype), jnp.zeros_like(like.b))
+
+
+def _register_sum(cls):
+    @quax.register(lax.add_p)
+    def add_sum_sum(x: cls, y: cls, /, **_):
+        return cls(x.a + y.a, x.b + y.b)
+
+    @quax.register(lax.add_p)
+    def add_sum_array(x: cls, y: ArrayLike, /, **_):
+        return cls(x.a + y, x.b)
+
+    @quax.register(lax.add_p)
+    def add_array_sum(x: ArrayLike, y: cls, /, **_):
+        return cls(x + y.a, y.b)
+
+    @quax.register(lax.convert_element_type_p)
+    def convert_element_type_sum(x: cls, /, **_):
+        return x  # a weakly typed carry only becomes strongly typed here
+
+
+_register_sum(_Sum)
+_register_sum(_Liftable)
+
+
+def _add(c, v):
+    return c + v, None
+
+
+def _swap_and_add(ab, v):  # the first slot is a `Value` only once the second is
+    a, b = ab
+    return (b, a + v), None
+
+
+_PLAIN_STARTS = {
+    "scan": lambda v: lax.scan(lambda c, _: _add(c, v), 0.5, length=4)[0],
+    "fori": lambda v: lax.fori_loop(0, 4, lambda _, c: c + v, 0.5),
+    "while": lambda v: lax.while_loop(
+        lambda s: s[0] < 4, lambda s: (s[0] + 1, s[1] + v), (0, 0.5)
+    )[1],
+    "nested": lambda v: lax.scan(
+        lambda c, _: (lax.scan(lambda d, _: _add(d, v), c, length=2)[0], None),
+        0.5,
+        length=2,
+    )[0],
+}
+
+
+@pytest.mark.parametrize("jit", [False, True], ids=["eager", "jit"])
+@pytest.mark.parametrize("fn", _PLAIN_STARTS.values(), ids=_PLAIN_STARTS)
+def test_a_plain_carry_is_lifted_to_the_value_it_becomes(fn, jit):
+    """One array went in and two came out, so they were read from the wrong ones."""
+    v = _Liftable(jnp.asarray(1.0), jnp.asarray(10.0))
+    f = quax.quaxify(jax.jit(fn) if jit else fn)
+
+    for _ in range(2):  # the second call reads the cached body
+        out = f(v)
+        assert type(out) is _Liftable
+        assert (out.a, out.b) == (4.5, 40.0)
+
+
+def test_lifting_one_carry_slot_lifts_another():
+    v = _Liftable(jnp.asarray(1.0), jnp.asarray(10.0))
+
+    a, b = quax.quaxify(
+        lambda v: lax.scan(lambda c, _: _swap_and_add(c, v), (0.0, 0.5), length=3)[0]
+    )(v)
+
+    assert (a.a, a.b, b.a, b.b) == (1.5, 10.0, 2.0, 20.0)
+
+
+def test_a_carry_slot_that_stays_plain_is_not_lifted():
+    v = _Liftable(jnp.asarray(1.0), jnp.asarray(10.0))
+
+    count, total = quax.quaxify(
+        lambda v: lax.scan(
+            lambda c, _: ((c[0] + 1.0, c[1] + v), None), (0.0, 0.0), length=3
+        )[0]
+    )(v)
+
+    assert isinstance(count, jax.Array) and count == 3
+    assert (total.a, total.b) == (3.0, 30.0)
+
+
+@pytest.mark.parametrize("jit", [False, True], ids=["eager", "jit"])
+@pytest.mark.parametrize("fn", _PLAIN_STARTS.values(), ids=_PLAIN_STARTS)
+def test_a_plain_carry_that_cannot_be_lifted_raises(fn, jit):
+    v = _Sum(jnp.asarray(1.0), jnp.asarray(10.0))
+
+    with pytest.raises(TypeError, match="starts as a plain array .* a `_Sum`"):
+        quax.quaxify(jax.jit(fn) if jit else fn)(v)

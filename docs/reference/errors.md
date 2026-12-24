@@ -22,11 +22,22 @@ Messages are quoted from the source of `quax` and `quax.experimental.hijax`.
 :   **When.** A `lax.while_loop` or `lax.scan` body under `quaxify` keeps
     changing which carry entries are `quax.Value`s, pass after pass.
     `<primitive>` is `` `lax.while_loop` `` or `` `lax.scan` ``, and
-    `<retraces>` is 3.
+    `<retraces>` is 3, or more if an entry was lifted with
+    [`quax.Value.lift_carry`][].
     **Cause.** Quax traces the body until the carry's structure stops changing,
     and it did not stop.
     **Fix.** Make the body return the same structure it is given. See
     [Control flow](../explanation/control-flow.md#how-it-works).
+
+`` `<primitive>` carry entry <i> starts as a plain array and the body returns it as a `<cls>`, which has no `lift_carry` to convert the plain array with. ``
+:   **When.** A `lax.while_loop`, `lax.fori_loop` or `lax.scan` runs under
+    `quaxify`, one of its carry entries starts plain, such as `0.0`, and its body
+    returns a `quax.Value` there. The gradient of a `scan` inside `quaxify` can
+    raise it too, as JAX starts its cotangents from plain zeros.
+    **Cause.** The `Value` does not consist of one array of the plain one's shape
+    and dtype, so Quax cannot start the loop from it.
+    **Fix.** Start the carry as a `Value`, or define [`quax.Value.lift_carry`][]
+    on the type.
 
 `` a unitful array's shard_map spec must be a PartitionSpec or a UnitfulArrayPspec, got <spec>. ``
 :   **When.** A `quax.examples.hijax` unitful array is given something else as
