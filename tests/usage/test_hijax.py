@@ -423,6 +423,29 @@ def test_vmap_of_checkpoint_inside_quaxify(no_tracer_leak_check, length):
     assert out.units == ((meters, 2),)
 
 
+@pytest.mark.skipif(
+    JAX_VERSION < Version("0.12.2"),
+    reason="before 0.12.2, JAX cannot vmap a checkpoint on hijax (jax#43350)",
+)
+@pytest.mark.parametrize("jit", [False, True])
+def test_vmap_of_checkpoint(no_tracer_leak_check, jit):
+    xs = Unitful(jnp.arange(6.0).reshape(3, 2), meters)
+    f = jax.vmap(
+        jax.checkpoint(quax.quaxify(lambda a: a * a)),
+        in_axes=MAPPED,
+        out_axes=MAPPED,
+        axis_size=3,
+    )
+
+    out = (jax.jit(f) if jit else f)(xs)
+    grad = jax.grad(lambda v: quax.quaxify(jnp.sum)(f(v)).array)(xs)
+
+    assert out.units == ((meters, 2),)
+    assert jnp.array_equal(out.array, xs.array**2)
+    assert grad.units == PER_METER
+    assert jnp.array_equal(grad.array, 2 * xs.array)
+
+
 @pytest.mark.parametrize("jit", [False, True])
 def test_tree_map_arithmetic_on_the_leaf(no_tracer_leak_check, length, jit):
     def scale(tree):
