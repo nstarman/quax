@@ -248,9 +248,9 @@ From an audit of `quax.experimental.hijax` and `quax.examples.hijax` on JAX
   JAX 0.10.1 to 0.12.0 (a JAX bug, fixed in 0.12.1); `quaxify(jax.checkpoint(f))`
   works on every tested JAX for hijax inputs, but before 0.12.1 still loses a
   hijax value that the body makes itself.
-- `jax.vmap` of a checkpointed function fails on every tested JAX (a JAX bug,
-  [jax#43350](https://github.com/jax-ml/jax/issues/43350));
-  use `quaxify(jax.vmap(jax.checkpoint(f)))`.
+- `jax.vmap` of a checkpointed function fails before JAX 0.12.2 (a JAX bug,
+  [jax#43350](https://github.com/jax-ml/jax/issues/43350), fixed in 0.12.2);
+  there, use `quaxify(jax.vmap(jax.checkpoint(f)))`.
 - `jax.shard_map` on the example type needs `jit` (or `quaxify`) and inputs already sharded to
   match the spec. `grad` across it fails when a 0-d hijax value is a residual
   (a JAX bug); give that value shape `(1,)`. `jax.device_put` refuses every
