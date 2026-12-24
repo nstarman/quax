@@ -286,6 +286,12 @@ parts other libraries depend on, and will change last, with a note here.
 
 - `LoraArray.aval()` no longer binds a primitive
   ([#249](https://github.com/nstarman/quax/pull/249)).
+- Tracing a `lax.scan`, `lax.while_loop` or `lax.fori_loop` no longer
+  pretty-prints the loop body's jaxpr each time, which JAX did to name the
+  traced function and then threw away. This undoes the 13-19% slower scan
+  tracing that came with #337, and traces a `while_loop` about 12% faster than
+  any earlier release (a 500-op body: scan 69 to 62 ms, while 84 to 73 ms)
+  ([#348](https://github.com/nstarman/quax/pull/348)).
 
 ### Documentation
 
