@@ -11,6 +11,9 @@ listed on the [GitHub releases page](https://github.com/nstarman/quax/releases).
 - A `scan` or `while_loop` whose carry starts plain and becomes a `Value` made of
   several arrays, without a `lift_carry`, now raises a `TypeError`. A `scan` returned
   a wrong result, silently.
+- `quax.examples.structured_matrices`: a `TridiagonalMatrix` product now honours
+  `preferred_element_type`. It was ignored, so float16 operands with a float32 result
+  overflowed. The product stays O(n) and does not materialise.
 
 ## v0.5.0 (2026-12-24)
 

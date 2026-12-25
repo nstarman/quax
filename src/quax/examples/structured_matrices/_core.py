@@ -1,3 +1,4 @@
+import functools as ft
 from typing import cast
 
 import equinox as eqx
@@ -58,8 +59,19 @@ class TridiagonalMatrix(quax.ArrayValue):
         return jax.core.ShapedArray(shape, self.main_diag.dtype)
 
 
+def _cast(x: Array, dtype) -> Array:
+    if jnp.iscomplexobj(x) and not jnp.issubdtype(dtype, jnp.complexfloating):
+        x = x.real  # JAX warns about a direct complex-to-real cast.
+    return x.astype(dtype)
+
+
 def _tridiagonal_matvec(
-    lower_diag: Array, main_diag: Array, upper_diag: Array, vector: Array
+    lower_diag: Array,
+    main_diag: Array,
+    upper_diag: Array,
+    vector: Array,
+    *,
+    preferred_element_type=None,
 ):
     (size1,) = lower_diag.shape
     (size2,) = main_diag.shape
@@ -68,10 +80,24 @@ def _tridiagonal_matvec(
     assert size1 == size2 - 1
     assert size3 == size2 - 1
     assert size4 == size2
+    dtype = jnp.result_type(main_diag, vector)
+    out = dtype if preferred_element_type is None else preferred_element_type
+    if main_diag.dtype != vector.dtype and not jnp.issubdtype(out, jnp.inexact):
+        # An integer result from operands of different dtypes: XLA's dense dot casts
+        # the operands to the result dtype *before* multiplying. Do the same.
+        acc = out
+    else:
+        # Sum in the wider dtype, and cast the total. For an integer result from
+        # floating-point operands the total is rounded in the operands' dtype, so it
+        # can differ from the dense dot's, which adds the terms in another order.
+        acc = jnp.promote_types(dtype, out)
+    lower_diag, main_diag, upper_diag, vector = (
+        _cast(x, acc) for x in (lower_diag, main_diag, upper_diag, vector)
+    )
     a = lower_diag * vector[:-1]
     b = main_diag * vector
     c = upper_diag * vector[1:]
-    return b.at[:-1].add(c).at[1:].add(a)
+    return _cast(b.at[:-1].add(c).at[1:].add(a), out)
 
 
 @quax.register(lax.dot_general_p)
@@ -94,6 +120,8 @@ def dot_general_tridiagonal_matrix_array_like(
         rhs_unused = [i for i in range(rhs_ndim) if i not in rhs_used]
         del lhs_used, rhs_used
         matvec = _tridiagonal_matvec
+        if (preferred := kwargs.get("preferred_element_type")) is not None:
+            matvec = ft.partial(matvec, preferred_element_type=preferred)
         for k, (lhs_i, rhs_i) in enumerate(zip(lhs_batch, rhs_batch)):
             # Later vmaps wrap this one, so their mapped axes have already
             # been removed when this vmap receives its arguments. Account for
