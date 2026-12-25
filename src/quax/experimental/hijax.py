@@ -186,6 +186,18 @@ class HiValue(ArrayValue):
             return out
         return _rewrap(cls, args, out)
 
+    @classmethod
+    def lift_carry(cls, x: ArrayLike, like: Any) -> Any:
+        """Lift a plain loop carry as an operand would be: see `quax.Value.lift_carry`.
+
+        Lifts `x` next to `like` with `unwrap_operands`. If that leaves `x` plain,
+        as it does unless overridden, there is no conversion.
+        """
+        leaf = cls.unwrap_operands((x, like))[0]
+        if hi_aval(leaf) is None:
+            return NotImplemented
+        return cls.wrap_result((like,), leaf)
+
     def __init__(self, leaf: Any, /) -> None:
         """**Arguments:**
 

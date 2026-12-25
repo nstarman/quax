@@ -45,6 +45,13 @@ the first actually sees, and it is how the result is labelled. A carried `Value`
 that the body materialises is materialised before the loop starts, so the first
 iteration sees the same plain array as the rest.
 
+The opposite happens too. In `lax.scan(lambda c, v: (c + v, None), 0.0, xs)`
+with a `Value` for `xs`, the carry starts plain and is a `Value` from the first
+step on. If the type defines [`quax.Value.lift_carry`][], Quax calls it to turn
+the plain start into a `Value` before the loop. If not, the plain array is used
+as the `Value`'s only array, and a type made of anything else raises a
+`TypeError`.
+
 ## The loop-carry constraint
 
 A loop's carry must be stable — JAX enforces this, and rejects a body whose
