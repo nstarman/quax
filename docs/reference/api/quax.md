@@ -20,6 +20,7 @@ A developer of a library built on Quax (e.g. if you wanted to write your own lib
             - aval
             - default
             - materialise
+            - lift_carry
 
 ### Implementing `aval()`
 

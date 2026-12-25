@@ -137,6 +137,34 @@ class Value(eqx.Module, metaclass=_FastModuleMeta):
         A JAX type; typically a JAX array.
         """
 
+    @classmethod
+    def lift_carry(cls, x: ArrayLike, like: "Value") -> "Value":
+        """Convert a plain array to this type, for a loop carry that starts plain.
+
+        In `lax.scan(lambda c, v: (c + v, None), 0.0, xs)` with a `Value` for `xs`,
+        the carry starts as a plain `0.0` and comes back from the body a `Value`.
+        `lax.scan`, `lax.fori_loop` and `lax.while_loop` then call this, before the
+        loop runs, to start the carry as a `Value` too. Reverse-mode autodiff of a
+        `scan` inside `quaxify` does the same with its plain zero cotangents.
+
+        Override it if a plain array has one meaning as your type.
+
+        **Arguments:**
+
+        - `x`: the plain array the carry starts as.
+        - `like`: a `Value` with the structure, metadata, shapes and dtypes to
+            convert to. Its arrays are zeros, so do not use their contents.
+
+        **Returns:**
+
+        A `Value` with the structure, shapes and dtypes of `like`, or
+        `NotImplemented` if there is no conversion, as here by default. The carry's
+        one array is then used as the `Value`'s only array, and a `Value` that does
+        not consist of one array of that shape and dtype raises a `TypeError`.
+        """
+        del x, like
+        return NotImplemented
+
 
 def _is_value(x: object) -> TypeGuard[Value]:
     # `Value` is an ABC, so `isinstance(x, Value)` routes through the (comparatively
