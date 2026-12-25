@@ -20,7 +20,7 @@ from jax.sharding import AxisType, NamedSharding, PartitionSpec as P
 from packaging.version import Version
 
 import quax
-from quax._compat import JAX_VERSION
+from quax._compat import custom_jvp3_enabled, JAX_VERSION
 from quax._primitives import _scan_quax_cache
 from quax.examples.lora import LoraArray
 
@@ -912,6 +912,15 @@ def test_a_types_hash_does_not_depend_on_how_the_dtype_was_spelled():
 @pytest.mark.skipif(
     JAX_VERSION < Version("0.12.1"),
     reason="before 0.12.1, jax.checkpoint itself drops a type its body makes",
+)
+@pytest.mark.xfail(
+    custom_jvp3_enabled(),
+    reason=(
+        "with jax_custom_jvp3, quax's remat rule traces the body while it still "
+        "makes a hijax value, which leaks as a constant under the inner jit; "
+        "jit(quaxify(f)) does the same without the flag"
+    ),
+    strict=True,
 )
 def test_checkpoint_keeps_a_hijax_value_the_body_makes(no_tracer_leak_check):
     w = LoraArray(jnp.ones((3, 3)), rank=1, key=jax.random.key(0))

@@ -14,6 +14,10 @@ listed on the [GitHub releases page](https://github.com/nstarman/quax/releases).
 - `quax.examples.structured_matrices`: a `TridiagonalMatrix` product now honours
   `preferred_element_type`. It was ignored, so float16 operands with a float32 result
   overflowed. The product stays O(n) and does not materialise.
+- `jax.custom_jvp` works under `quaxify` with JAX's opt-in `jax_custom_jvp3` flag
+  (JAX 0.12+): the body runs under Quax and the custom JVP rule is used for
+  differentiation, as without the flag
+  ([#289](https://github.com/nstarman/quax/pull/289)).
 
 ## v0.5.0 (2026-12-24)
 
