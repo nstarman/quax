@@ -5,7 +5,7 @@ __all__ = ()
 import dataclasses
 import itertools
 import weakref
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Any, Final, no_type_check
 
 import equinox as eqx
@@ -14,6 +14,7 @@ import jax._src.core as core
 import jax.extend.core as jexc
 import jax.numpy as jnp
 import jax.tree_util as jtu
+import plum
 from jax._src.ad_checkpoint import name_p, remat_p
 from jax._src.callback import io_callback_p, pure_callback_p
 from jax._src.custom_batching import custom_vmap_p
@@ -34,7 +35,17 @@ from ._compat import (
     unpack_scan_args,
     varying_axes,
 )
-from ._dispatch import _bind_dense_directly, _caches_of_dispatch, register
+from ._dispatch import _bind_dense_directly, _caches_of_dispatch, _rules, register
+from ._dispatchable import (
+    dispatch_call_p,
+    DispatchableFunction,
+    flat_body,
+    JVPFunction,
+    out_info,
+    rebuild,
+    TransposeFunction,
+    vmapped,
+)
 from ._quaxify import _Quaxify, quaxify
 from ._values import _is_value, _make_cache_finalizer, ArrayValue, Value
 
@@ -1156,3 +1167,91 @@ def debug_print_quax(*args: Value | ArrayLike, in_tree: Any, **params: Any) -> A
 
 
 _bind_dense_directly(debug_print_p, debug_print_quax)
+
+
+def _resolve(
+    fn: DispatchableFunction, in_tree: Any, static: Any, operands: Sequence[Any]
+) -> "Callable[..., Any] | None":
+    """A quax rule for this call of `fn`, as a function of its operands; or `None`.
+
+    For `jvp(base)` and `transpose(jvp(base))` (bound by the primitive's JVP and
+    transpose rules) this is the tangent map, or its transpose, of the rule for
+    `base`, so that derivatives inside `quaxify` follow the rule.
+    """
+    if isinstance(fn, (JVPFunction, TransposeFunction)):
+        jvp_fn = fn if isinstance(fn, JVPFunction) else fn.jvp_fn
+        n = len(jvp_fn.zeros)
+        base = _resolve(
+            jvp_fn.base, jvp_fn.base_in_tree, jvp_fn.base_static, operands[:n]
+        )
+        if base is None:
+            return None
+
+        def flat_base(*ops: Any) -> list[Any]:
+            return jtu.tree_leaves(base(*ops), is_leaf=_is_value)
+
+        if isinstance(fn, JVPFunction):
+            return lambda *ops: fn.tangents(flat_base, ops)
+        return lambda *ops: fn.transpose(flat_base, ops)
+
+    if (rule := _rules.get(fn)) is None:
+        return None
+    try:
+        method, _ = rule.resolve_method(rebuild(in_tree, static, operands))
+    except plum.NotFoundLookupError:
+        return None
+    return lambda *ops: method(*rebuild(in_tree, static, ops))
+
+
+@register(dispatch_call_p)
+def dispatch_call_quax(
+    *operands: ArrayValue | ArrayLike,
+    fn: DispatchableFunction,
+    in_tree: Any,
+    static: tuple[tuple[int, Any], ...],
+    batch_axes: tuple[tuple[Any, Any], ...],
+) -> list[Any]:
+    """Dispatch a whole [`quax.dispatchable`][] function on its argument types.
+
+    Rules are per-example; `batch_axes` records the `vmap`s between `quaxify` and
+    the call (see `_dispatchable.py`), which are applied here to the rule -- but
+    only when every value can be vmapped leaf-wise (`Value.batch_leaves`).
+    """
+    params = dict(fn=fn, in_tree=in_tree, static=static, batch_axes=batch_axes)
+    values = [x for x in operands if _is_value(x)]
+    if not values:
+        return dispatch_call_p.bind(*operands, **params)
+
+    impl = None
+    if not batch_axes or all(type(x).batch_leaves for x in values):
+        impl = _resolve(fn, in_tree, static, operands)
+    if impl is None:  # No usable rule: run the body under Quax.
+        body = vmapped(flat_body(fn, in_tree, static), batch_axes)
+        return _Quaxify(body, True)(*operands)
+
+    trees: list[Any] = []
+
+    def per_example(*ops: Any) -> list[Any]:
+        leaves, tree = jtu.tree_flatten(impl(*ops), is_leaf=_is_value)
+        trees.append(tree)
+        return leaves
+
+    out = vmapped(per_example, batch_axes)(*operands)
+
+    avals = tuple(type(x).aval(x) if _is_value(x) else typeof(x) for x in operands)
+    expected_tree, expected_avals = out_info(fn, in_tree, static, batch_axes, avals)
+    name = getattr(fn, "__name__", repr(fn))
+    if trees[0] != expected_tree:
+        raise ValueError(
+            f"quax rule for {name!r} returned an output with structure {trees[0]}; "
+            f"expected {expected_tree}."
+        )
+    for i, (x, expected) in enumerate(zip(out, expected_avals, strict=True)):
+        got: Any = type(x).aval(x) if _is_value(x) else typeof(x)
+        if (got.shape, got.dtype) != (expected.shape, expected.dtype):
+            raise ValueError(
+                f"quax rule for {name!r} returned output leaf {i} with shape "
+                f"{got.shape} and dtype {got.dtype}; expected {expected.shape} "
+                f"and {expected.dtype}."
+            )
+    return out
