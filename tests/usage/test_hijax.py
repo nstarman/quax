@@ -1324,7 +1324,7 @@ quax.register(jax.lax.add_p, unwrap=_Lifting)(lambda x, y: hijax.add(x, y))
 
 @pytest.mark.parametrize("jit", [False, True], ids=["eager", "jit"])
 def test_a_plain_carry_is_lifted_as_an_operand_is(no_tracer_leak_check, jit):
-    """`HiValue.lift_carry` is `unwrap_operands`, if that lifts plain arrays."""
+    """`quax.lift` of a `HiValue` is `unwrap_operands`, if that lifts plain arrays."""
 
     def f(a):
         return jax.lax.scan(lambda c, _: (c + a, None), jnp.ones(3), length=2)[0]

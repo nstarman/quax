@@ -34,7 +34,7 @@ from ._compat import (
     unpack_scan_args,
     varying_axes,
 )
-from ._dispatch import _bind_dense_directly, _caches_of_dispatch, register
+from ._dispatch import _bind_dense_directly, _caches_of_dispatch, lift, register
 from ._quaxify import _Quaxify, quaxify
 from ._values import _is_value, _make_cache_finalizer, ArrayValue, Value
 
@@ -163,7 +163,7 @@ _COND_BRANCHES_DISAGREE: Final = (
 
 _CARRY_STARTS_PLAIN: Final = (
     "`{primitive}` carry entry {i} starts as a plain array and the body returns it "
-    "as a `{cls}`, which has no `lift_carry` to convert the plain array with. "
+    "as a `{cls}`, which has no `quax.lift` rule to convert the plain array with. "
     f"Start the carry as a `{{cls}}` -- see {_SHARP_BITS_URL}"
 )
 
@@ -254,14 +254,13 @@ def _zero_like(leaf: Any, /) -> Any:
 
 def _lift_slot(x: Any, like: Any, /) -> Any:
     """Plain `x` as a `Value` like the abstract `like`, or `NotImplemented`."""
-    cls = type(like)
-    if getattr(cls.lift_carry, "__func__", None) is Value.lift_carry.__func__:
+    if not lift._has_rule(x, like):  # so do not allocate the zeros
         return NotImplemented
     leaves, treedef = jtu.tree_flatten(like)
     zeros = [_zero_like(leaf) for leaf in leaves]
     if any(z is None for z in zeros):
         return NotImplemented
-    return cls.lift_carry(x, jtu.tree_unflatten(treedef, zeros))
+    return lift(x, jtu.tree_unflatten(treedef, zeros))
 
 
 def _lift_slots(carry: Sequence[Any], likes: Sequence[Any]) -> tuple[Any, ...]:
@@ -288,7 +287,7 @@ def _settle_carry(
     for each slot of `init` the abstract `Value` to lift it to, or `None`.
 
     A slot that is plain but comes back a `Value` is lifted with
-    `Value.lift_carry`, if the type has one. Otherwise it is retraced as that
+    `quax.lift`, if the type has a rule. Otherwise it is retraced as that
     `Value` only if `promote`: `scan` keeps it plain, as that is how autodiff's
     plain zero accumulator meets a hijax cotangent, which does not bind as a
     `Value`. Either way its one array is then bound as the `Value`'s, so the

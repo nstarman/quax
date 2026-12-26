@@ -42,7 +42,7 @@ from jax._src.ad_util import add_jaxvals_p
 from jaxtyping import ArrayLike
 
 from .._compat import hi_aval, is_hi_type, JAX_VERSION
-from .._dispatch import _bind_dense_directly, _default_process, register
+from .._dispatch import _bind_dense_directly, _default_process, lift, register
 from .._quaxify import quaxify
 from .._values import ArrayValue, Value, ValueLike
 
@@ -171,6 +171,7 @@ class HiValue(ArrayValue):
         Plain arrays pass through unchanged. Override to lift them into the
         hijax type instead (dwax promotes a float array to a double-word leaf
         and broadcasts every operand to one shape).
+        [`quax.lift`][] then uses it too, for a loop carry that starts plain.
         """
         return [a.leaf if isinstance(a, cls) else a for a in args]
 
@@ -185,18 +186,6 @@ class HiValue(ArrayValue):
         if hi_aval(out) is None:
             return out
         return _rewrap(cls, args, out)
-
-    @classmethod
-    def lift_carry(cls, x: ArrayLike, like: Any) -> Any:
-        """Lift a plain loop carry as an operand would be: see `quax.Value.lift_carry`.
-
-        Lifts `x` next to `like` with `unwrap_operands`. If that leaves `x` plain,
-        as it does unless overridden, there is no conversion.
-        """
-        leaf = cls.unwrap_operands((x, like))[0]
-        if hi_aval(leaf) is None:
-            return NotImplemented
-        return cls.wrap_result((like,), leaf)
 
     def __init__(self, leaf: Any, /) -> None:
         """**Arguments:**
@@ -236,6 +225,20 @@ class HiValue(ArrayValue):
             if isinstance(v, HiValue) and type(v).materialise is HiValue.materialise:
                 raise ValueError(_refusal_message(v, primitive))
         return Value.default(primitive, values, params)
+
+
+@lift.register
+def lift_hivalue(x: Any, like: HiValue, /) -> Any:  # `x` may be a bare hijax value
+    """Lift a plain array as an operand would be: see `quax.lift`.
+
+    Lifts `x` next to `like` with `unwrap_operands`. If that leaves `x` plain, as it
+    does unless overridden, there is no conversion.
+    """
+    cls = type(like)
+    leaf = cls.unwrap_operands((x, like))[0]
+    if hi_aval(leaf) is None:
+        return NotImplemented
+    return cls.wrap_result((like,), leaf)
 
 
 def _refusal_message(v: "HiValue", primitive: jexc.Primitive | None = None, /) -> str:

@@ -5,11 +5,12 @@ listed on the [GitHub releases page](https://github.com/nstarman/quax/releases).
 
 ## Unreleased
 
-- **`quax.Value.lift_carry`**: a hook to convert a loop carry that starts plain and
-  comes back from the body a `Value`, as in `lax.scan(step, 0.0, xs)`. A `HiValue`
-  whose `unwrap_operands` lifts plain arrays gets it without further code.
+- **`quax.lift`**: a function that converts a plain array to a `Value` type, by the
+  rules registered with `quax.lift.register`. Loops use it for a carry that starts
+  plain and comes back from the body a `Value`, as in `lax.scan(step, 0.0, xs)`. A
+  `HiValue` whose `unwrap_operands` lifts plain arrays gets it without further code.
 - A `scan` or `while_loop` whose carry starts plain and becomes a `Value` made of
-  several arrays, without a `lift_carry`, now raises a `TypeError`. A `scan` returned
+  several arrays, without a `quax.lift` rule, now raises a `TypeError`. A `scan` returned
   a wrong result, silently.
 - `quax.examples.structured_matrices`: a `TridiagonalMatrix` product now honours
   `preferred_element_type`. It was ignored, so float16 operands with a float32 result
