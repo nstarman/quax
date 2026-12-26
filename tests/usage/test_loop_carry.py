@@ -184,7 +184,7 @@ def _register_sum(cls):
 
     @quax.register(lax.add_p)
     def add_array_sum(x: ArrayLike, y: cls, /, **_):
-        return cls(x + y.a, y.b)
+        return type(y)(x + y.a, y.b)
 
     @quax.register(lax.convert_element_type_p)
     def convert_element_type_sum(x: cls, /, **_):
@@ -260,6 +260,33 @@ def test_a_plain_carry_that_cannot_be_lifted_raises(fn, jit):
     v = _Sum(jnp.asarray(1.0), jnp.asarray(10.0))
 
     with pytest.raises(TypeError, match="starts as a plain array .* a `_Sum`"):
+        quax.quaxify(jax.jit(fn) if jit else fn)(v)
+
+
+@pytest.mark.parametrize("jit", [False, True], ids=["eager", "jit"])
+@pytest.mark.parametrize("fn", _PLAIN_STARTS.values(), ids=_PLAIN_STARTS)
+@pytest.mark.parametrize(
+    "bad",
+    [
+        lambda x, like: x,
+        lambda x, like: _Sum(jnp.asarray(x, like.a.dtype), like.b),
+        lambda x, like: type(like)(jnp.asarray(x, like.a.dtype), jnp.zeros(2)),
+        lambda x, like: type(like)(jnp.asarray(x, jnp.int32), like.b),
+    ],
+    ids=["plain", "class", "shape", "dtype"],
+)
+def test_a_lift_to_another_type_raises(bad, fn, jit):
+    """`bind` does not check a carry, so a `scan` returned a wrong result."""
+
+    class Sub(_Sum):
+        pass
+
+    @quax.lift.register
+    def lift_sub(x: ArrayLike, like: Sub):
+        return bad(x, like)
+
+    v = Sub(jnp.asarray(1.0), jnp.asarray(10.0))
+    with pytest.raises(TypeError, match="`quax.lift` was asked for a `Sub`"):
         quax.quaxify(jax.jit(fn) if jit else fn)(v)
 
 

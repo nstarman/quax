@@ -167,6 +167,14 @@ _CARRY_STARTS_PLAIN: Final = (
     f"Start the carry as a `{{cls}}` -- see {_SHARP_BITS_URL}"
 )
 
+_LIFTED_TO_ANOTHER_TYPE: Final = (
+    "`quax.lift` was asked for a `{cls}` like\n"
+    "    {like}\n"
+    "and its rule returned\n"
+    "    {out}\n"
+    "A rule must return the structure, shapes and dtypes of `like`."
+)
+
 _HI_CARRY_TYPE_CHANGED: Final = (
     "`{primitive}` carry changed its hijax type: leaf {i} was given as {before} "
     "and returned as {after}. A carry must keep its hijax types every "
@@ -260,7 +268,19 @@ def _lift_slot(x: Any, like: Any, /) -> Any:
     zeros = [_zero_like(leaf) for leaf in leaves]
     if any(z is None for z in zeros):
         return NotImplemented
-    return lift(x, jtu.tree_unflatten(treedef, zeros))
+    out = lift(x, jtu.tree_unflatten(treedef, zeros))
+    if out is NotImplemented:
+        return out
+    # The loop's `bind` does not check its carry, so a mismatch would be read from
+    # the wrong arrays.
+    out_leaves, out_treedef = jtu.tree_flatten(out)
+    want = (treedef, _lowered_types(leaves))
+    got = (out_treedef, _lowered_types([typeof(leaf) for leaf in out_leaves]))
+    if got != want:
+        raise TypeError(
+            _LIFTED_TO_ANOTHER_TYPE.format(cls=type(like).__name__, like=want, out=got)
+        )
+    return out
 
 
 def _lift_slots(carry: Sequence[Any], likes: Sequence[Any]) -> tuple[Any, ...]:

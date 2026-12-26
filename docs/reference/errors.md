@@ -38,6 +38,14 @@ Messages are quoted from the source of `quax` and `quax.experimental.hijax`.
     **Fix.** Start the carry as a `Value`, or register a [`quax.lift`][] rule
     for the type.
 
+`` `quax.lift` was asked for a `<cls>` like … and its rule returned … ``
+:   **When.** A loop under `quaxify` converts a carry entry that starts plain with
+    a rule registered with [`quax.lift`][].
+    **Cause.** The rule returned a value whose pytree structure, or an array's
+    shape or dtype, differs from those of its `like` argument.
+    **Fix.** Build the result from `like`: `jnp.asarray(x, like.<field>.dtype)`
+    and `jnp.zeros_like(like.<field>)`, wrapped in `type(like)`.
+
 `` a unitful array's shard_map spec must be a PartitionSpec or a UnitfulArrayPspec, got <spec>. ``
 :   **When.** A `quax.examples.hijax` unitful array is given something else as
     its `in_specs` or `out_specs` entry in `jax.shard_map`.

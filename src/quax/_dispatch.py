@@ -203,8 +203,9 @@ class _Lift:
             return DoubleWord(jnp.asarray(x, like.hi.dtype), jnp.zeros_like(like.lo))
         ```
 
-    A rule for a class also applies to its subclasses, so build a `type(like)` if the
-    class has any.
+    Annotate `x` as `ArrayLike`: a carry that starts as `0.0` arrives as a scalar, not
+    a `jax.Array`. A rule for a class also applies to its subclasses, so build a
+    `type(like)` if the class has any.
 
     **Arguments:**
 
@@ -217,7 +218,8 @@ class _Lift:
     A `Value` with the structure, shapes and dtypes of `like`, or `NotImplemented` if
     there is no conversion, as for a type with no rule. A loop then uses the carry's one
     array as the `Value`'s only array, and raises a `TypeError` for a `Value` that does
-    not consist of one array of that shape and dtype.
+    not consist of one array of that shape and dtype. It also raises one if a rule
+    returns anything else.
     """
 
     def __init__(self) -> None:
