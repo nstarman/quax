@@ -3,12 +3,14 @@
 Notable changes to Quax. Patch releases on the `versions/v0.4.x` branch are
 listed on the [GitHub releases page](https://github.com/nstarman/quax/releases).
 
-## Unreleased
+## v0.5.1 (2026-12-27)
 
 - **`quax.lift`**: a function that converts a plain array to a `Value` type, by the
   rules registered with `quax.lift.register`. Loops use it for a carry that starts
   plain and comes back from the body a `Value`, as in `lax.scan(step, 0.0, xs)`. A
-  `HiValue` whose `unwrap_operands` lifts plain arrays gets it without further code.
+  `HiValue` whose `unwrap_operands` lifts plain arrays gets it without further code. A
+  rule that does not return the structure, shapes and dtypes it was asked for raises a
+  `TypeError`.
 - A `scan` or `while_loop` whose carry starts plain and becomes a `Value` made of
   several arrays, without a `quax.lift` rule, now raises a `TypeError`. A `scan` returned
   a wrong result, silently.
