@@ -1337,6 +1337,16 @@ def test_a_plain_carry_is_lifted_as_an_operand_is(no_tracer_leak_check, jit):
     assert jnp.allclose(out.array, 1 + 2 * jnp.arange(3.0))
 
 
+def test_lift_of_a_hivalue_follows_unwrap_operands():
+    lifted = quax.lift(jnp.ones(3), _Lifting(jnp.arange(3.0), meters))
+
+    assert type(lifted) is _Lifting
+    assert lifted.units == METERS
+    assert jnp.array_equal(lifted.array, jnp.ones(3))
+    # `Unitful` leaves a plain operand plain, so there is no conversion.
+    assert quax.lift(jnp.ones(3), Unitful(jnp.ones(3), meters)) is NotImplemented
+
+
 def test_a_rejected_carry_is_not_cached(no_tracer_leak_check, length):
     """The error must recur: a cached body would let the second call through."""
     f = quax.quaxify(
