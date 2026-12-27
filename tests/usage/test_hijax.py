@@ -1324,7 +1324,7 @@ quax.register(jax.lax.add_p, unwrap=_Lifting)(lambda x, y: hijax.add(x, y))
 
 @pytest.mark.parametrize("jit", [False, True], ids=["eager", "jit"])
 def test_a_plain_carry_is_lifted_as_an_operand_is(no_tracer_leak_check, jit):
-    """`HiValue.lift_carry` is `unwrap_operands`, if that lifts plain arrays."""
+    """`quax.lift` of a `HiValue` is `unwrap_operands`, if that lifts plain arrays."""
 
     def f(a):
         return jax.lax.scan(lambda c, _: (c + a, None), jnp.ones(3), length=2)[0]
@@ -1335,6 +1335,16 @@ def test_a_plain_carry_is_lifted_as_an_operand_is(no_tracer_leak_check, jit):
     assert type(out) is _Lifting
     assert out.units == METERS
     assert jnp.allclose(out.array, 1 + 2 * jnp.arange(3.0))
+
+
+def test_lift_of_a_hivalue_follows_unwrap_operands():
+    lifted = quax.lift(jnp.ones(3), _Lifting(jnp.arange(3.0), meters))
+
+    assert type(lifted) is _Lifting
+    assert lifted.units == METERS
+    assert jnp.array_equal(lifted.array, jnp.ones(3))
+    # `Unitful` leaves a plain operand plain, so there is no conversion.
+    assert quax.lift(jnp.ones(3), Unitful(jnp.ones(3), meters)) is NotImplemented
 
 
 def test_a_rejected_carry_is_not_cached(no_tracer_leak_check, length):

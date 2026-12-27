@@ -1,6 +1,6 @@
 """Multiple dispatch machinery for Quax."""
 
-__all__ = ("register",)
+__all__ = ("lift", "register")
 
 import inspect
 import itertools
@@ -162,9 +162,91 @@ def _register_raw(
     # so clearing the whole cache is cheaper than scanning for matching
     # keys and keeps the hot-path lookup at a single dict.get.
     _dispatch_cache.clear()
+    _clear_caches_of_dispatch()
+    _bind_when_dense.discard(primitive)
+
+
+def _clear_caches_of_dispatch() -> None:
+    """Drop the quaxified bodies that were traced with the rules so far."""
     for cache in _caches_of_dispatch:
         cache.clear()
-    _bind_when_dense.discard(primitive)
+
+
+# ---------------------------------------------------------------------------
+# Lifting plain arrays
+# ---------------------------------------------------------------------------
+
+
+def _lift_unregistered(x: Any, like: Value, /) -> Any:
+    """The rule for a type with no rule of its own: there is no conversion."""
+    del x, like
+    return NotImplemented
+
+
+class _Lift:
+    """Convert a plain array to a [`quax.Value`][] type: `quax.lift(x, like)`.
+
+    In `lax.scan(lambda c, v: (c + v, None), 0.0, xs)` with a `Value` for `xs`, the
+    carry starts as a plain `0.0` and comes back from the body a `Value`. `lax.scan`,
+    `lax.fori_loop` and `lax.while_loop` then call this, before the loop runs, to start
+    the carry as a `Value` too. Reverse-mode autodiff of a `scan` inside `quaxify` does
+    the same with its plain zero cotangents.
+
+    Register a rule with `quax.lift.register` if a plain array has one meaning as your
+    type. It is chosen by its annotations, as for [`quax.register`][].
+
+    !!! Example
+
+        ```python
+        @quax.lift.register
+        def lift_doubleword(x: ArrayLike, like: DoubleWord):
+            return DoubleWord(jnp.asarray(x, like.hi.dtype), jnp.zeros_like(like.lo))
+        ```
+
+    Annotate `x` as `ArrayLike`: a carry that starts as `0.0` arrives as a scalar, not
+    a `jax.Array`. A rule for a class also applies to its subclasses, so build a
+    `type(like)` if the class has any.
+
+    **Arguments:**
+
+    - `x`: the plain array.
+    - `like`: a `Value` with the structure, metadata, shapes and dtypes to convert to.
+        A loop passes one whose arrays are zeros, so a rule must not use their contents.
+
+    **Returns:**
+
+    A `Value` with the structure, shapes and dtypes of `like`, or `NotImplemented` if
+    there is no conversion, as for a type with no rule. A loop then uses the carry's one
+    array as the `Value`'s only array, and raises a `TypeError` for a `Value` that does
+    not consist of one array of that shape and dtype. It also raises one if a rule
+    returns anything else.
+    """
+
+    def __init__(self) -> None:
+        def lift(x, like, /):
+            raise NotImplementedError("Abstract function")  # pragma: no cover
+
+        self._rules = cast(
+            plum.Function, plum.Dispatcher(warn_redefinition=True).abstract(lift)
+        )
+        self._rules.dispatch(_lift_unregistered)
+
+    def __call__(self, x: ArrayLike, like: Value, /) -> Any:
+        return self._rules(x, like)
+
+    def register(self, rule: CT, /) -> CT:
+        """Register a rule of `quax.lift`, dispatched on its annotations."""
+        self._rules.dispatch(rule)
+        # A loop body is cached with the carry entries that were lifted for it.
+        _clear_caches_of_dispatch()
+        return rule
+
+    def _has_rule(self, x: Any, like: Value, /) -> bool:
+        method, _ = self._rules.resolve_method((x, like))
+        return method is not _lift_unregistered
+
+
+lift = _Lift()
 
 
 DefaultCallable: TypeAlias = Callable[
