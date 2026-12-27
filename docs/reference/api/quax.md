@@ -14,13 +14,14 @@ A developer of a library built on Quax (e.g. if you wanted to write your own lib
 
 ::: quax.register
 
+::: quax.lift
+
 ::: quax.Value
     options:
         members:
             - aval
             - default
             - materialise
-            - lift_carry
 
 ### Implementing `aval()`
 

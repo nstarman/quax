@@ -47,10 +47,9 @@ iteration sees the same plain array as the rest.
 
 The opposite happens too. In `lax.scan(lambda c, v: (c + v, None), 0.0, xs)`
 with a `Value` for `xs`, the carry starts plain and is a `Value` from the first
-step on. If the type defines [`quax.Value.lift_carry`][], Quax calls it to turn
-the plain start into a `Value` before the loop. If not, the plain array is used
-as the `Value`'s only array, and a type made of anything else raises a
-`TypeError`.
+step on. If the type has a [`quax.lift`][] rule, Quax calls it to turn the plain
+start into a `Value` before the loop. If not, the plain array is used as the
+`Value`'s only array, and a type made of anything else raises a `TypeError`.
 
 ## The loop-carry constraint
 

@@ -165,10 +165,12 @@ class _Sum(quax.ArrayValue):
 
 
 class _Liftable(_Sum):
-    @classmethod
-    def lift_carry(cls, x, like):
-        assert type(like) is cls
-        return cls(jnp.asarray(x, like.a.dtype), jnp.zeros_like(like.b))
+    pass
+
+
+@quax.lift.register
+def lift_liftable(x: ArrayLike, like: _Liftable):
+    return _Liftable(jnp.asarray(x, like.a.dtype), jnp.zeros_like(like.b))
 
 
 def _register_sum(cls):
@@ -182,7 +184,7 @@ def _register_sum(cls):
 
     @quax.register(lax.add_p)
     def add_array_sum(x: ArrayLike, y: cls, /, **_):
-        return cls(x + y.a, y.b)
+        return type(y)(x + y.a, y.b)
 
     @quax.register(lax.convert_element_type_p)
     def convert_element_type_sum(x: cls, /, **_):
@@ -259,3 +261,77 @@ def test_a_plain_carry_that_cannot_be_lifted_raises(fn, jit):
 
     with pytest.raises(TypeError, match="starts as a plain array .* a `_Sum`"):
         quax.quaxify(jax.jit(fn) if jit else fn)(v)
+
+
+@pytest.mark.parametrize("jit", [False, True], ids=["eager", "jit"])
+@pytest.mark.parametrize("fn", _PLAIN_STARTS.values(), ids=_PLAIN_STARTS)
+@pytest.mark.parametrize(
+    "bad",
+    [
+        lambda x, like: x,
+        lambda x, like: _Sum(jnp.asarray(x, like.a.dtype), like.b),
+        lambda x, like: type(like)(jnp.asarray(x, like.a.dtype), jnp.zeros(2)),
+        lambda x, like: type(like)(jnp.asarray(x, jnp.int32), like.b),
+    ],
+    ids=["plain", "class", "shape", "dtype"],
+)
+def test_a_lift_to_another_type_raises(bad, fn, jit):
+    """`bind` does not check a carry, so a `scan` returned a wrong result."""
+
+    class Sub(_Sum):
+        pass
+
+    @quax.lift.register
+    def lift_sub(x: ArrayLike, like: Sub):
+        return bad(x, like)
+
+    v = Sub(jnp.asarray(1.0), jnp.asarray(10.0))
+    with pytest.raises(TypeError, match="`quax.lift` was asked for a `Sub`"):
+        quax.quaxify(jax.jit(fn) if jit else fn)(v)
+
+
+def test_lift_without_a_rule_is_not_implemented():
+    v = _Sum(jnp.asarray(1.0), jnp.asarray(10.0))
+
+    assert quax.lift(0.5, v) is NotImplemented
+
+
+@pytest.mark.parametrize("jit", [False, True], ids=["eager", "jit"])
+@pytest.mark.parametrize("fn", _PLAIN_STARTS.values(), ids=_PLAIN_STARTS)
+def test_registering_a_lift_drops_the_cached_loop_bodies(fn, jit):
+    """A cached body records which carry entries to lift, so it goes stale."""
+
+    class Doubled(quax.ArrayValue):  # stands for `x / 2`
+        x: jax.Array
+
+        def aval(self):
+            return jax.core.ShapedArray(jnp.shape(self.x), jnp.result_type(self.x))
+
+        def materialise(self):
+            raise RuntimeError("no rule")
+
+    @quax.register(lax.add_p)
+    def add_doubled_doubled(x: Doubled, y: Doubled, /, **_):
+        return Doubled(x.x + y.x)
+
+    @quax.register(lax.add_p)
+    def add_array_doubled(x: ArrayLike, y: Doubled, /, **_):
+        return Doubled(2 * x + y.x)
+
+    @quax.register(lax.convert_element_type_p)
+    def convert_element_type_doubled(x: Doubled, /, **_):
+        return x
+
+    v = Doubled(jnp.asarray(2.0))
+    # One function throughout, so that JAX hands Quax the same cached jaxprs.
+    f = quax.quaxify(jax.jit(fn) if jit else fn)
+    before = f(v)
+
+    @quax.lift.register
+    def lift_doubled(x: ArrayLike, like: Doubled):
+        return Doubled(jnp.asarray(2 * x, like.x.dtype))
+
+    assert quax.lift(0.5, v).x == 1.0
+    assert f(v).x == 9.0
+    # Without a rule, the plain array is read as the `Value`'s own array.
+    assert getattr(before, "x", before) != 9.0
